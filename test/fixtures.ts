@@ -36,6 +36,7 @@ export const guess: Game<GuessState> = {
     }
     if (action === 'forget') {
       ctx.forget('secret');
+      if (args) ctx.commit('secret', args);
       return s;
     }
     if (action !== 'guess') throw new GameError(`unknown action ${action}`);

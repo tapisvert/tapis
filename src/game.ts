@@ -16,7 +16,8 @@ export interface Context {
   setDeadline(id: string, inMs: number): void;
   clearDeadline(id: string): void;
   deadline(id: string): number | null; // when it falls due, null when not set
-  // Hold a value the players may not see yet; its hash goes out at once.
+  // Hold a value the players may not see yet; its hash goes out at once. An id
+  // is good for one secret per game, also after forget().
   commit(id: string, value: Json): void;
   // Open a secret to one seat. That player's client can check it against the
   // commitment; everybody else learns nothing, not even that it happened.

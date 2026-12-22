@@ -25,6 +25,7 @@ export interface Store<S = Json> {
   rng: RngState;
   deadlines: Record<string, number>;
   secrets: Record<string, Secret>;
+  retired: string[]; // ids of forgotten secrets
   outcome: Outcome | null;
 }
 
@@ -63,6 +64,7 @@ function makeContext(store: Store<unknown>, rng: Rng): Context {
     deadline: (id) => store.deadlines[id] ?? null,
     commit(id, value) {
       if (id.startsWith('tapis.')) throw new Error('the tapis. prefix is reserved');
+      if (store.retired.includes(id)) throw new Error(`secret ${id} was used before`);
       if (id in store.secrets) throw new Error(`secret ${id} already committed`);
       store.secrets[id] = newSecret(value, derivedSalt(seed, id));
     },
@@ -78,6 +80,7 @@ function makeContext(store: Store<unknown>, rng: Rng): Context {
     forget(id) {
       find(id);
       delete store.secrets[id];
+      store.retired.push(id);
     },
   };
 }
@@ -113,6 +116,7 @@ export function createStore<S>(
     rng: seedState(seedHex),
     deadlines: {},
     secrets: { [SEED_ID]: newSecret(seedHex, seedSalt) },
+    retired: [],
     outcome: null,
   };
   const rng = new Rng(store.rng);

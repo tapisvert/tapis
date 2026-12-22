@@ -63,6 +63,7 @@ h1 { font-size: 1.5rem; } h2 { font-size: 1.2rem; }
 dialog { border: 0; border-radius: 18px; background: var(--felt); color: var(--chalk); width: min(420px, calc(100vw - 32px)); padding: 20px; max-height: calc(100dvh - 24px); overflow: auto; }
 dialog::backdrop { background: #000a; }
 dialog .menu { display: grid; gap: 12px; }
+.help { display: grid; gap: 10px; } .help ul, .help ol { margin: 0; padding-left: 1.2em; }
 
 .screen-table { font-size: 20px; }
 .screen-table .seat { font-size: 1.15rem; padding: 6px 16px; }
@@ -73,7 +74,7 @@ dialog .menu { display: grid; gap: 12px; }
   .strip { grid-area: 1 / 1 / 2 / 3; } .bar { grid-area: 2 / 2; flex-wrap: wrap; } .seats { grid-area: 3 / 2; align-content: start; padding: 0 12px 0 0; }
   .stage { grid-area: 2 / 1 / 5 / 2; } .result { grid-area: 4 / 2; background: none; flex-direction: column; }
   .own-seats > .bar { position: absolute; right: env(safe-area-inset-right); top: env(safe-area-inset-top); z-index: 5; } .own-seats .bar .title { display: none; }
-  .own-seats .stage { grid-column: 1 / 3; } .own-seats .result { grid-column: 1 / 3; flex-direction: row; background: #0004; }
+  .own-seats .stage { grid-area: 2 / 1 / 4 / 3; } .own-seats .result { grid-column: 1 / 3; flex-direction: row; background: #0004; }
   .lobby { padding: 10px 20px; gap: 8px; } .invite img { width: 44vh; }
   dialog { width: min(640px, calc(100vw - 32px)); padding: 12px 16px; }
   dialog .menu:not(.page) { grid-template-columns: 1fr 1fr; } dialog .menu:not(.page) h2 { grid-column: 1 / 3; }

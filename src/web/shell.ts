@@ -17,6 +17,8 @@ export interface GameModule {
   // The game shows the players itself, so the shell leaves out its row of names
   // while one is running. The menu still lists them.
   drawsSeats?: boolean;
+  // The rules in short, for the "How to play" entry of the menu.
+  help?(): Node;
   // CSS, added to the page once.
   style?: string;
 }
@@ -211,6 +213,8 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
         el('button', { class: 'quiet', onclick: () => page('Invite somebody', invite()) }, 'Invite somebody'),
         el('button', { class: 'quiet', onclick: () => page('Players', playerList()) }, 'Players'),
       );
+      const { help } = game;
+      if (help) items.append(el('button', { class: 'quiet', onclick: () => page('How to play', el('div', { class: 'help' }, help())) }, 'How to play'));
       if (seated) {
         items.append(
           el('button', { class: 'quiet', onclick: () => page('Move to another device', moveSeat()) }, 'Move my seat to another device'),

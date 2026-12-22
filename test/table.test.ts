@@ -303,7 +303,7 @@ test('a game that fails to start leaves the finished one and its seats alone', (
   assert.equal(seen.at(-1)?.seat, 0);
 });
 
-test('a secret shown to one seat reaches that seat only, and checks against its commitment', () => {
+test('a secret shown to one seat reaches that seat only, and checks against its commitment', (t) => {
   const { table, tokens } = seated(['a', 'b'], 2);
   const [a, b, spectator] = [new ViewTracker(), new ViewTracker(), new ViewTracker()];
   table.watch(tokens[0], (u) => a.apply(u));
@@ -319,6 +319,9 @@ test('a secret shown to one seat reaches that seat only, and checks against its 
   assert.equal(late.view.revealed.get('secret'), secret(table));
   table.act(tokens[0], 'forget', null);
   assert.equal(table.store?.secrets.secret, undefined);
+  t.mock.method(console, 'error', () => {});
+  const again = seated(['a', 'b'], 2);
+  assert.match(again.table.act(again.tokens[0], 'forget', 5).error as string, /used before/, 'watchers would go on trusting the old hash');
 });
 
 test('keepSeed: the seed and unopened secrets stay closed after the game', () => {
