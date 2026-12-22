@@ -2,7 +2,7 @@ import type { Json } from './json.ts';
 import type { Rng } from './rng.ts';
 
 export interface Outcome {
-  winners: number[];
+  winners: number[];  // several can win together; nobody when all lost to the game
   draw: boolean;
 }
 
@@ -25,8 +25,17 @@ export interface Context {
   // Open it to everybody.
   reveal(id: string): void;
   secret(id: string): Json;
-  // Drop a secret that is finished with, opened or not. Its value is gone.
+  // Drop a secret that is finished with, opened or not. One that is opened and
+  // dropped in the same step still reaches those it was opened to.
   forget(id: string): void;
+  // Face-down cards. hide() commits each value under a new id and returns the
+  // ids. Keep only the ids in the state and the scenes: a face then reaches a
+  // page only through show() or reveal(), and a card nobody has looked at is
+  // unknown to everybody at the table.
+  hide(values: Json[]): string[];
+  // Shuffles hidden cards and gives each a new id, so that somebody who has
+  // seen one cannot follow it. The old ids are gone.
+  shuffle(ids: string[]): string[];
 }
 
 export interface ActInput {

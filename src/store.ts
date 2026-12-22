@@ -12,6 +12,7 @@ export interface Secret {
   hash: string;       // the commitment to it
   revealed: boolean;
   shown: number[];    // seats it was opened to
+  born: number;       // the version that brought it
 }
 
 // The whole table state. Plain JSON, so it can be persisted and replayed.
@@ -26,6 +27,10 @@ export interface Store<S = Json> {
   deadlines: Record<string, number>;
   secrets: Record<string, Secret>;
   retired: string[]; // ids of forgotten secrets
+  // Forgotten by the last event. If one was opened in that same event, whoever
+  // it was opened to still has to hear of it.
+  parting: Record<string, Secret>;
+  hidden: number;  // how many ids hide() has given out
   outcome: Outcome | null;
 }
 
@@ -39,8 +44,8 @@ function derivedSalt(seedHex: string, id: string): string {
   return createHash('sha256').update('tapis-salt\0').update(seedHex).update('\0').update(id).digest('hex').slice(0, 32);
 }
 
-function newSecret(value: Json, salt: string): Secret {
-  return { value, salt, hash: commitmentHash(salt, value), revealed: false, shown: [] };
+function newSecret(value: Json, salt: string, born: number): Secret {
+  return { value, salt, hash: commitmentHash(salt, value), revealed: false, shown: [], born };
 }
 
 function makeContext(store: Store<unknown>, rng: Rng): Context {
@@ -49,6 +54,17 @@ function makeContext(store: Store<unknown>, rng: Rng): Context {
     if (id === SEED_ID || !Object.hasOwn(store.secrets, id)) throw new Error(`no secret ${id}`);
     return store.secrets[id];
   };
+  const drop = (id: string): void => {
+    store.parting[id] = store.secrets[id];
+    delete store.secrets[id];
+    if (!id.startsWith('tapis.')) store.retired.push(id); // the engine never repeats its own
+  };
+  const hide = (values: Json[]): string[] =>
+    values.map((value) => {
+      const id = `tapis.card${++store.hidden}`;
+      store.secrets[id] = newSecret(value, derivedSalt(seed, id), store.version);
+      return id;
+    });
   return {
     seats: store.seats,
     gameNumber: store.gameNumber,
@@ -66,7 +82,7 @@ function makeContext(store: Store<unknown>, rng: Rng): Context {
       if (id.startsWith('tapis.')) throw new Error('the tapis. prefix is reserved');
       if (store.retired.includes(id)) throw new Error(`secret ${id} was used before`);
       if (id in store.secrets) throw new Error(`secret ${id} already committed`);
-      store.secrets[id] = newSecret(value, derivedSalt(seed, id));
+      store.secrets[id] = newSecret(value, derivedSalt(seed, id), store.version);
     },
     show(id, seat) {
       if (!Number.isInteger(seat) || seat < 0 || seat >= store.seats) throw new RangeError(`no seat ${seat}`);
@@ -79,8 +95,14 @@ function makeContext(store: Store<unknown>, rng: Rng): Context {
     secret: (id) => find(id).value,
     forget(id) {
       find(id);
-      delete store.secrets[id];
-      store.retired.push(id);
+      drop(id);
+    },
+    hide,
+    shuffle(ids) {
+      if (new Set(ids).size !== ids.length) throw new Error('the same card twice');
+      const values = ids.map((id) => find(id).value);
+      ids.forEach(drop);
+      return hide(rng.shuffle(values));
     },
   };
 }
@@ -115,8 +137,10 @@ export function createStore<S>(
     game: null,
     rng: seedState(seedHex),
     deadlines: {},
-    secrets: { [SEED_ID]: newSecret(seedHex, seedSalt) },
+    secrets: { [SEED_ID]: newSecret(seedHex, seedSalt, version) },
     retired: [],
+    parting: {},
+    hidden: 0,
     outcome: null,
   };
   const rng = new Rng(store.rng);
@@ -131,6 +155,8 @@ export function reduce<S>(game: Game<S>, prev: Store<S>, event: Event): Store<S>
   if (prev.finished) throw new GameError('game is over');
   const store = structuredClone(prev);
   store.now = Math.max(prev.now, event.at);
+  store.parting = {};
+  store.version = prev.version + 1;
   const rng = new Rng(store.rng);
   const ctx = makeContext(store as Store<unknown>, rng);
   if (event.type === 'act') {
@@ -144,7 +170,6 @@ export function reduce<S>(game: Game<S>, prev: Store<S>, event: Event): Store<S>
     store.game = game.expire(store.game, event.id, ctx);
   }
   store.rng = rng.state();
-  store.version = prev.version + 1;
   return settle(game, store);
 }
 

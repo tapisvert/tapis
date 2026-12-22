@@ -2,6 +2,7 @@
 // the engine that run without Node, so a game module can be loaded by both.
 export { CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from '../actions.ts';
 export { commitmentHash, verifyReveal } from '../commit.ts';
+export * as flow from '../flow.ts';
 export { GameError } from '../game.ts';
 export { canonicalJson, type Json } from '../json.ts';
 export { Rng } from '../rng.ts';

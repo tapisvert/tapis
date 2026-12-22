@@ -55,7 +55,8 @@ export function seatName(view: View, seat: number): string {
 function defaultResult(v: View): string {
   const o = v.outcome;
   if (!o) return '';
-  if (o.draw || !o.winners.length) return 'Draw';
+  if (o.draw) return 'Draw';
+  if (!o.winners.length) return v.seats.length === 1 ? 'You lose' : 'Everybody loses';
   if (v.seat !== null && o.winners.includes(v.seat)) return o.winners.length === 1 ? 'You win!' : 'You share the win!';
   const names = o.winners.map((s) => seatName(v, s));
   return `${names.join(' and ')} ${names.length === 1 ? 'wins' : 'win'}`;

@@ -14,6 +14,8 @@ type Any = Record<string, any>;
 // src/web/shell.ts. Only files under its own directory are served.
 export interface WebGame {
   title: string;
+  // Pictures and the like go beside the module or in a folder below, and the
+  // module finds them with new URL('./cards/ace.webp', import.meta.url).
   module: URL;
 }
 
@@ -21,6 +23,19 @@ export interface WebGame {
 // get whichever this file is, with the types stripped from .ts.
 const EXT = import.meta.url.endsWith('.ts') ? 'ts' : 'js';
 const ENGINE_DIR = new URL('./', import.meta.url);
+const TYPES: { [extension: string]: string } = {
+  js: 'text/javascript',
+  ts: 'text/javascript',
+  css: 'text/css; charset=utf-8',
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  woff2: 'font/woff2',
+  mp3: 'audio/mpeg',
+  ogg: 'audio/ogg',
+};
 const PING_MS = 5000;
 const MAX_BUFFERED = 4 << 20;
 
@@ -227,19 +242,25 @@ export class Gateway {
     send(res, 200, 'image/svg+xml', qr.createSvgTag({ cellSize: 4, margin: 16, scalable: true }));
   }
 
-  // Script files below `dir`, nothing else and nothing above it.
+  // Scripts, pictures, fonts and sounds below `dir`, nothing above it.
   async #file(res: ServerResponse, dir: URL, path: string[]): Promise<void> {
     const name = path.at(-1) ?? '';
     const ts = name.endsWith('.ts');
     const plain = path.every((p) => /^[\w-][\w.-]*$/.test(p));
-    if (!plain || !(ts || name.endsWith('.js'))) return send(res, 404, 'text/plain', 'not found');
-    let source: string;
+    const type = TYPES[/\.(\w+)$/.exec(name)?.[1] ?? ''];
+    if (!plain || !type) return send(res, 404, 'text/plain', 'not found');
+    let bytes: Buffer;
     try {
-      source = await readFile(fileURLToPath(new URL(path.join('/'), dir)), 'utf8');
+      bytes = await readFile(fileURLToPath(new URL(path.join('/'), dir)));
     } catch {
       return send(res, 404, 'text/plain', 'not found');
     }
-    send(res, 200, 'text/javascript', ts ? nodeModule.stripTypeScriptTypes(source) : source);
+    if (type !== 'text/javascript') {
+      res.writeHead(200, { 'content-type': type, 'cache-control': 'max-age=3600', 'x-content-type-options': 'nosniff' });
+      res.end(bytes);
+      return;
+    }
+    send(res, 200, type, ts ? nodeModule.stripTypeScriptTypes(bytes.toString()) : bytes.toString());
   }
 
   #page(req: IncomingMessage, res: ServerResponse, id: string, game: WebGame, table: boolean): void {

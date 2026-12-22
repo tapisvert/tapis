@@ -75,6 +75,7 @@ test('serves the page, the engine and the game module, and nothing else', async 
   assert.ok(!engine.body.includes('export type'), 'types are stripped');
   assert.equal((await get('/game/g%201/guess-web.ts')).status, 200);
   assert.match((await get('/qr.svg?text=hello')).body, /^<svg/);
+  assert.equal((await get('/game/g%201/dot.svg')).type, 'image/svg+xml');
   for (const bad of [
     '/engine/../package.json',
     '/engine/..%2fpackage.json',
