@@ -42,10 +42,10 @@ h1 { font-size: 1.5rem; } h2 { font-size: 1.2rem; }
 .seats { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 8px; flex: none; margin: 0; list-style: none; }
 .seat { display: flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 99px; background: #0003; max-width: 100%; font-size: .95rem; }
 .seat .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.seat.active { background: var(--gold); color: var(--ink); font-weight: 700; }
+.seat.active { background: var(--chalk); color: var(--ink); font-weight: 700; }
 .seat.away .name { opacity: .6; }
 .seat .note { font-size: .8rem; opacity: .8; font-weight: 400; white-space: nowrap; }
-.seat button { min-height: 32px; padding: 2px 10px; border-radius: 8px; font-size: .85rem; }
+.seat button { min-height: 40px; padding: 2px 12px; margin: 0 -8px 0 4px; border-radius: 8px; font-size: .85rem; }
 .stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .stage > .game { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
 
@@ -60,12 +60,24 @@ h1 { font-size: 1.5rem; } h2 { font-size: 1.2rem; }
 .strip { flex: none; background: var(--red); color: #fff; padding: 6px 12px; text-align: center; font-weight: 600; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 20;
   background: var(--card); color: var(--ink); padding: 12px 18px; border-radius: 12px; box-shadow: 0 6px 24px #0008; max-width: calc(100vw - 32px); }
-dialog { border: 0; border-radius: 18px; background: var(--felt); color: var(--chalk); width: min(420px, calc(100vw - 32px)); padding: 20px; }
+dialog { border: 0; border-radius: 18px; background: var(--felt); color: var(--chalk); width: min(420px, calc(100vw - 32px)); padding: 20px; max-height: calc(100dvh - 24px); overflow: auto; }
 dialog::backdrop { background: #000a; }
 dialog .menu { display: grid; gap: 12px; }
+.help { display: grid; gap: 10px; } .help ul, .help ol { margin: 0; padding-left: 1.2em; }
 
 .screen-table { font-size: 20px; }
 .screen-table .seat { font-size: 1.15rem; padding: 6px 16px; }
-@media (max-height: 420px) and (orientation: landscape) { .bar { padding: 2px 12px; } .seats { padding-bottom: 4px; } }
+/* A phone on its side: height is scarce, so names and buttons go beside the
+   game. A game that draws its own players gets the whole screen. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .screen-player #app { display: grid; grid-template: auto auto 1fr auto / 1fr minmax(170px, 26%); }
+  .strip { grid-area: 1 / 1 / 2 / 3; } .bar { grid-area: 2 / 2; flex-wrap: wrap; } .seats { grid-area: 3 / 2; align-content: start; padding: 0 12px 0 0; }
+  .stage { grid-area: 2 / 1 / 5 / 2; } .result { grid-area: 4 / 2; background: none; flex-direction: column; }
+  .own-seats > .bar { position: absolute; right: env(safe-area-inset-right); top: env(safe-area-inset-top); z-index: 5; } .own-seats .bar .title { display: none; }
+  .own-seats .stage { grid-area: 2 / 1 / 4 / 3; } .own-seats .result { grid-column: 1 / 3; flex-direction: row; background: #0004; }
+  .lobby { padding: 10px 20px; gap: 8px; } .invite img { width: 44vh; }
+  dialog { width: min(640px, calc(100vw - 32px)); padding: 12px 16px; }
+  dialog .menu:not(.page) { grid-template-columns: 1fr 1fr; } dialog .menu:not(.page) h2 { grid-column: 1 / 3; }
+}
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
 `;

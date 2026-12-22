@@ -143,7 +143,8 @@ export class Table<S = Json> {
     return this.#seats.map((s, seat) => ({ seat, name: s.name, connected: s.watchers > 0, open: s.open, left: s.left }));
   }
 
-  // Only meaningful once finished: before that the seed is still secret.
+  // Only once finished: before that the seed is still secret. For a game with
+  // keepSeed it stays so, and the record is for the host alone.
   record(): Record_ | null {
     if (this.phase !== 'finished') return null;
     return {
@@ -402,7 +403,7 @@ export class Table<S = Json> {
       }
     }
     for (const [id, s] of Object.entries(store.secrets)) {
-      if (s.revealed && !w.reveals.has(id)) {
+      if ((s.revealed || (seat !== null && s.shown.includes(seat))) && !w.reveals.has(id)) {
         w.reveals.add(id);
         u.reveals.push({ id, salt: s.salt, value: s.value });
       }

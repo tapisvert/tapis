@@ -64,6 +64,7 @@ async function open(): Promise<{ ws: WebSocket; send(f: Any): void; next(id: num
 
 test('serves the page, the engine and the game module, and nothing else', async () => {
   assert.equal((await get('/')).location, '/t/g%201/');
+  assert.equal((await get('/?as=2')).location, '/t/g%201/?as=2');
   const page = await get('/t/g%201/');
   assert.equal(page.status, 200);
   assert.ok(page.body.includes('<title>&#60;Guess&#62;</title>'), 'the title is escaped');

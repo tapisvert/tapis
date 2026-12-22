@@ -36,7 +36,7 @@ function scriptJson(v: unknown): string {
 // Addresses a phone on the same network can probably use, best guess first:
 // container bridges and VPN tunnels are listed last.
 export function lanAddresses(): string[] {
-  const virtual = /^(docker|br-|veth|virbr|vmnet|vboxnet|tailscale|zt|tun|tap|wg|utun)/;
+  const virtual = /^(docker|br-|veth|virbr|vmnet|vboxnet|tailscale|zt|tun|tap|wg|utun|bridge|vEthernet)/;
   return Object.entries(networkInterfaces())
     .flatMap(([name, list]) => (list ?? []).filter((i) => i.family === 'IPv4' && !i.internal).map((i) => ({ name, address: i.address })))
     .sort((a, b) => Number(virtual.test(a.name)) - Number(virtual.test(b.name)))
@@ -192,14 +192,14 @@ export class Gateway {
       return send(res, 400, 'text/plain', 'bad request');
     }
     const [top, id, ...rest] = path;
-    if (url.pathname === '/') return this.#index(res);
+    if (url.pathname === '/') return this.#index(res, url.search);
     if (top === 'qr.svg' && path.length === 1) return this.#qr(res, url.searchParams.get('text') ?? '');
     if (top === 'engine') return this.#file(res, ENGINE_DIR, path.slice(1));
     const game = this.#games.get(id);
     if (game && top === 'game') return this.#file(res, new URL('./', game.module), rest);
     if (game && top === 't') {
       if (path.length === 2) {
-        res.writeHead(302, { location: `/t/${encodeURIComponent(id)}/` });
+        res.writeHead(302, { location: `/t/${encodeURIComponent(id)}/${url.search}` });
         res.end();
         return;
       }
@@ -208,10 +208,10 @@ export class Gateway {
     send(res, 404, 'text/plain', 'not found');
   }
 
-  #index(res: ServerResponse): void {
+  #index(res: ServerResponse, search: string): void {
     const ids = [...this.#games.keys()];
     if (ids.length === 1) {
-      res.writeHead(302, { location: `/t/${encodeURIComponent(ids[0])}/` });
+      res.writeHead(302, { location: `/t/${encodeURIComponent(ids[0])}/${search}` });
       res.end();
       return;
     }

@@ -122,7 +122,7 @@ export class WebClient {
   #wake = (): void => {
     if (document.visibilityState !== 'visible' || this.#closed) return;
     if (this.#state === 'open') void this.#ask(WAKE_TIMEOUT_MS);
-    else {
+    else if (this.#state === 'lost') {
       this.#attempt = 0;
       this.#connect();
     }

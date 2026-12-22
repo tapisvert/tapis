@@ -14,6 +14,11 @@ export interface GameModule {
   active?(view: View): number[];
   // One line for the end of the game. Default: who won.
   result?(view: View): string;
+  // The game shows the players itself, so the shell leaves out its row of names
+  // while one is running. The menu still lists them.
+  drawsSeats?: boolean;
+  // The rules in short, for the "How to play" entry of the menu.
+  help?(): Node;
   // CSS, added to the page once.
   style?: string;
 }
@@ -107,6 +112,7 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
   let token = isTable ? '' : store.get(key);
   let screen: GameScreen | null = null;
   let mounted = '';
+  let wasMyTurn = false;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let toast: HTMLElement | null = null;
 
@@ -200,11 +206,15 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     const close = () => menu?.remove();
     const items = el('div', { class: 'menu' });
     const main = () => {
+      items.className = 'menu';
       const seated = view?.seat !== null && view?.seat !== undefined;
       items.replaceChildren(
         el('h2', {}, config.title),
         el('button', { class: 'quiet', onclick: () => page('Invite somebody', invite()) }, 'Invite somebody'),
+        el('button', { class: 'quiet', onclick: () => page('Players', playerList()) }, 'Players'),
       );
+      const { help } = game;
+      if (help) items.append(el('button', { class: 'quiet', onclick: () => page('How to play', el('div', { class: 'help' }, help())) }, 'How to play'));
       if (seated) {
         items.append(
           el('button', { class: 'quiet', onclick: () => page('Move to another device', moveSeat()) }, 'Move my seat to another device'),
@@ -223,12 +233,19 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
       }
       items.append(el('button', { onclick: close }, 'Close'));
     };
-    const page = (heading: string, body: HTMLElement) =>
+    const page = (heading: string, body: HTMLElement) => {
+      items.className = 'menu page';
       items.replaceChildren(el('h2', {}, heading), body, el('button', { onclick: main }, 'Back'));
+    };
     main();
     menu = el('dialog', { onclose: close, onclick: (e: Event) => e.target === menu && close() }, items);
     document.body.append(menu);
     menu.showModal();
+  }
+
+  function playerList(): HTMLElement {
+    const list = el('ul', { class: 'seats' }, ...(view ? seatItems(view, []) : []));
+    return list.childElementCount ? list : el('p', {}, 'Nobody has joined yet.');
   }
 
   function moveSeat(): HTMLElement {
@@ -253,24 +270,22 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     }
   }
 
-  function renderSeats(v: View, active: number[]): void {
-    seats.replaceChildren(
-      ...v.seats.map((s: SeatInfo) => {
-        const mine = s.seat === v.seat;
-        const note = s.left ? 'left' : s.open ? 'free' : !s.connected ? 'away' : mine ? 'you' : '';
-        const on = active.includes(s.seat);
-        const item = el(
-          'li',
-          { class: `seat${on ? ' active' : ''}${s.connected ? '' : ' away'}`, 'data-seat': s.seat },
-          el('span', { class: 'name' }, s.name),
-          note && el('span', { class: 'note' }, note),
-        );
-        if (!s.connected && !s.open && !s.left && v.seat !== null) {
-          item.append(el('button', { class: 'quiet', onclick: () => freeSeat(s, v) }, v.phase === 'playing' ? 'Replace' : 'Remove'));
-        }
-        return item;
-      }),
-    );
+  function seatItems(v: View, active: number[]): HTMLElement[] {
+    return v.seats.map((s: SeatInfo) => {
+      const mine = s.seat === v.seat;
+      const note = s.left ? 'left' : s.open ? 'free' : !s.connected ? 'away' : mine ? 'you' : '';
+      const on = active.includes(s.seat);
+      const item = el(
+        'li',
+        { class: `seat${on ? ' active' : ''}${s.connected ? '' : ' away'}`, 'data-seat': s.seat },
+        el('span', { class: 'name' }, s.name),
+        note && el('span', { class: 'note' }, note),
+      );
+      if (!s.connected && !s.open && !s.left && v.seat !== null) {
+        item.append(el('button', { class: 'quiet', onclick: () => freeSeat(s, v) }, v.phase === 'playing' ? 'Replace' : 'Remove'));
+      }
+      return item;
+    });
   }
 
   function freeSeat(s: SeatInfo, v: View): void {
@@ -337,7 +352,12 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     const active = v.phase === 'playing' ? (game.active?.(v) ?? []) : [];
     const myTurn = v.seat !== null && active.includes(v.seat);
     document.title = myTurn ? `Your turn - ${config.title}` : config.title;
-    renderSeats(v, active);
+    seats.replaceChildren(...seatItems(v, active));
+    seats.hidden = v.phase !== 'waiting' && !!game.drawsSeats;
+    app.classList.toggle('own-seats', seats.hidden);
+    // Phones that can, buzz when their turn comes.
+    if (myTurn && !wasMyTurn) navigator.vibrate?.(60);
+    wasMyTurn = myTurn;
     result.hidden = true;
 
     if (v.phase === 'waiting') {

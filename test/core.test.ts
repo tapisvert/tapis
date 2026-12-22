@@ -55,7 +55,7 @@ test('rng is deterministic from its state and int(n) stays in range and covers i
   }
   for (const c of seen) assert.ok(c > 850 && c < 1150, `bucket ${c} out of 1000 +/- 150`);
   assert.deepEqual(a.state(), b.state());
-  assert.deepEqual(new Rng([1, 2, 3, 4]).shuffle([1, 2, 3, 4, 5]).sort(), [1, 2, 3, 4, 5]);
+  assert.deepEqual(new Rng(s).shuffle([1, 2, 3, 4, 5]).sort(), [1, 2, 3, 4, 5]);
 });
 
 test('a reveal verifies against its commitment and nothing else', () => {

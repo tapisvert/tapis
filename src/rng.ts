@@ -1,38 +1,46 @@
-// sfc32: small, fast, and its whole state is four 32-bit words, which lets the
-// store carry it as plain JSON. Seeded from a 128-bit seed (hex).
-export type RngState = [number, number, number, number];
+import { hexToBytes, sha256 } from './sha256.ts';
+
+// SHA-256 in counter mode: word n of the stream is a word of
+// SHA-256(seed || block number). Cards that have been seen say nothing about
+// the ones that have not, which a small statistical generator would not
+// promise. The state is plain JSON, so the store carries it.
+export interface RngState {
+  seed: string; // 128 bits, hex
+  used: number; // 32-bit words drawn so far
+}
 
 export function seedState(seedHex: string): RngState {
   if (!/^[0-9a-f]{32}$/.test(seedHex)) throw new Error('seed must be 32 hex digits');
-  const s: number[] = [];
-  for (let i = 0; i < 4; i++) s.push(parseInt(seedHex.slice(i * 8, i * 8 + 8), 16) >>> 0);
-  const rng = new Rng(s as RngState);
-  for (let i = 0; i < 16; i++) rng.next32(); // decorrelate low-entropy seeds
-  return rng.state();
+  return { seed: seedHex, used: 0 };
 }
 
 export class Rng {
-  #a: number;
-  #b: number;
-  #c: number;
-  #d: number;
+  #seed: string;
+  #used: number;
+  #block: DataView = new DataView(new ArrayBuffer(32));
+  #blockNumber = -1;
 
   constructor(state: RngState) {
-    [this.#a, this.#b, this.#c, this.#d] = state;
+    this.#seed = state.seed;
+    this.#used = state.used;
   }
 
   state(): RngState {
-    return [this.#a, this.#b, this.#c, this.#d];
+    return { seed: this.#seed, used: this.#used };
   }
 
   next32(): number {
-    const t = (((this.#a + this.#b) >>> 0) + this.#d) >>> 0;
-    this.#d = (this.#d + 1) >>> 0;
-    this.#a = this.#b ^ (this.#b >>> 9);
-    this.#b = (this.#c + (this.#c << 3)) >>> 0;
-    this.#c = ((this.#c << 21) | (this.#c >>> 11)) >>> 0;
-    this.#c = (this.#c + t) >>> 0;
-    return t;
+    const block = Math.floor(this.#used / 8);
+    if (block !== this.#blockNumber) {
+      const input = new Uint8Array(24);
+      input.set(hexToBytes(this.#seed));
+      const view = new DataView(input.buffer);
+      view.setUint32(16, Math.floor(block / 0x100000000));
+      view.setUint32(20, block >>> 0);
+      this.#block = new DataView(sha256(input).buffer);
+      this.#blockNumber = block;
+    }
+    return this.#block.getUint32((this.#used++ % 8) * 4);
   }
 
   // Uniform integer in [0, n), by rejection so every value is equally likely.

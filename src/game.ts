@@ -15,10 +15,18 @@ export interface Context {
   readonly rng: Rng;
   setDeadline(id: string, inMs: number): void;
   clearDeadline(id: string): void;
-  // Hold a value the players may not see yet; its hash goes out at once.
+  deadline(id: string): number | null; // when it falls due, null when not set
+  // Hold a value the players may not see yet; its hash goes out at once. An id
+  // is good for one secret per game, also after forget().
   commit(id: string, value: Json): void;
+  // Open a secret to one seat. That player's client can check it against the
+  // commitment; everybody else learns nothing, not even that it happened.
+  show(id: string, seat: number): void;
+  // Open it to everybody.
   reveal(id: string): void;
   secret(id: string): Json;
+  // Drop a secret that is finished with, opened or not. Its value is gone.
+  forget(id: string): void;
 }
 
 export interface ActInput {
@@ -35,6 +43,10 @@ export interface Game<S = Json> {
   version: string;
   minSeats: number;
   maxSeats: number;
+  // Normally the seed is opened when the game ends, so everybody can replay it
+  // and check the host. That also opens every secret the game never opened. Set
+  // this when those have to stay hidden, like a folded poker hand.
+  keepSeed?: boolean;
   setup(ctx: Context): S;
   act(state: S, input: ActInput, ctx: Context): S;
   expire?(state: S, deadlineId: string, ctx: Context): S;

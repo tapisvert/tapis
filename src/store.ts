@@ -9,7 +9,9 @@ export const SEED_ID = 'tapis.seed';
 export interface Secret {
   value: Json;
   salt: string;
+  hash: string;       // the commitment to it
   revealed: boolean;
+  shown: number[];    // seats it was opened to
 }
 
 // The whole table state. Plain JSON, so it can be persisted and replayed.
@@ -23,6 +25,7 @@ export interface Store<S = Json> {
   rng: RngState;
   deadlines: Record<string, number>;
   secrets: Record<string, Secret>;
+  retired: string[]; // ids of forgotten secrets
   outcome: Outcome | null;
 }
 
@@ -36,8 +39,16 @@ function derivedSalt(seedHex: string, id: string): string {
   return createHash('sha256').update('tapis-salt\0').update(seedHex).update('\0').update(id).digest('hex').slice(0, 32);
 }
 
+function newSecret(value: Json, salt: string): Secret {
+  return { value, salt, hash: commitmentHash(salt, value), revealed: false, shown: [] };
+}
+
 function makeContext(store: Store<unknown>, rng: Rng): Context {
   const seed = store.secrets[SEED_ID].value as string;
+  const find = (id: string): Secret => {
+    if (id === SEED_ID || !Object.hasOwn(store.secrets, id)) throw new Error(`no secret ${id}`);
+    return store.secrets[id];
+  };
   return {
     seats: store.seats,
     gameNumber: store.gameNumber,
@@ -50,20 +61,26 @@ function makeContext(store: Store<unknown>, rng: Rng): Context {
     clearDeadline(id) {
       delete store.deadlines[id];
     },
+    deadline: (id) => store.deadlines[id] ?? null,
     commit(id, value) {
       if (id.startsWith('tapis.')) throw new Error('the tapis. prefix is reserved');
+      if (store.retired.includes(id)) throw new Error(`secret ${id} was used before`);
       if (id in store.secrets) throw new Error(`secret ${id} already committed`);
-      store.secrets[id] = { value, salt: derivedSalt(seed, id), revealed: false };
+      store.secrets[id] = newSecret(value, derivedSalt(seed, id));
+    },
+    show(id, seat) {
+      if (!Number.isInteger(seat) || seat < 0 || seat >= store.seats) throw new RangeError(`no seat ${seat}`);
+      const { shown } = find(id);
+      if (!shown.includes(seat)) shown.push(seat);
     },
     reveal(id) {
-      const s = store.secrets[id];
-      if (!s || id === SEED_ID) throw new Error(`no secret ${id} to reveal`);
-      s.revealed = true;
+      find(id).revealed = true;
     },
-    secret(id) {
-      const s = store.secrets[id];
-      if (!s || id === SEED_ID) throw new Error(`no secret ${id}`);
-      return s.value;
+    secret: (id) => find(id).value,
+    forget(id) {
+      find(id);
+      delete store.secrets[id];
+      store.retired.push(id);
     },
   };
 }
@@ -74,7 +91,7 @@ function settle<S>(game: Game<S>, store: Store<S>): Store<S> {
     store.finished = true;
     store.outcome = outcome;
     store.deadlines = {};
-    store.secrets[SEED_ID].revealed = true;
+    if (!game.keepSeed) store.secrets[SEED_ID].revealed = true;
   }
   return store;
 }
@@ -98,7 +115,8 @@ export function createStore<S>(
     game: null,
     rng: seedState(seedHex),
     deadlines: {},
-    secrets: { [SEED_ID]: { value: seedHex, salt: seedSalt, revealed: false } },
+    secrets: { [SEED_ID]: newSecret(seedHex, seedSalt) },
+    retired: [],
     outcome: null,
   };
   const rng = new Rng(store.rng);
@@ -131,5 +149,5 @@ export function reduce<S>(game: Game<S>, prev: Store<S>, event: Event): Store<S>
 }
 
 export function commitmentsOf(store: Store<unknown>): { id: string; hash: string }[] {
-  return Object.entries(store.secrets).map(([id, s]) => ({ id, hash: commitmentHash(s.salt, s.value) }));
+  return Object.entries(store.secrets).map(([id, s]) => ({ id, hash: s.hash }));
 }
