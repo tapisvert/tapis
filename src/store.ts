@@ -26,6 +26,7 @@ export interface Store<S = Json> {
   deadlines: Record<string, number>;
   secrets: Record<string, Secret>;
   retired: string[]; // ids of forgotten secrets
+  hidden: number;  // how many ids hide() has given out
   outcome: Outcome | null;
 }
 
@@ -49,6 +50,12 @@ function makeContext(store: Store<unknown>, rng: Rng): Context {
     if (id === SEED_ID || !Object.hasOwn(store.secrets, id)) throw new Error(`no secret ${id}`);
     return store.secrets[id];
   };
+  const hide = (values: Json[]): string[] =>
+    values.map((value) => {
+      const id = `tapis.card${++store.hidden}`;
+      store.secrets[id] = newSecret(value, derivedSalt(seed, id));
+      return id;
+    });
   return {
     seats: store.seats,
     gameNumber: store.gameNumber,
@@ -81,6 +88,13 @@ function makeContext(store: Store<unknown>, rng: Rng): Context {
       find(id);
       delete store.secrets[id];
       store.retired.push(id);
+    },
+    hide,
+    shuffle(ids) {
+      if (new Set(ids).size !== ids.length) throw new Error('the same card twice');
+      const values = ids.map((id) => find(id).value);
+      for (const id of ids) delete store.secrets[id];
+      return hide(rng.shuffle(values));
     },
   };
 }
@@ -117,6 +131,7 @@ export function createStore<S>(
     deadlines: {},
     secrets: { [SEED_ID]: newSecret(seedHex, seedSalt) },
     retired: [],
+    hidden: 0,
     outcome: null,
   };
   const rng = new Rng(store.rng);
