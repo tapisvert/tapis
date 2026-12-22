@@ -47,8 +47,9 @@ h1 { font-size: 1.5rem; } h2 { font-size: 1.2rem; }
 .seat .note { font-size: .8rem; opacity: .8; font-weight: 400; white-space: nowrap; }
 .seat button { min-height: 32px; padding: 2px 10px; border-radius: 8px; font-size: .85rem; }
 .stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
-.stage > .game { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.stage > .game { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
 
+.stage { overflow: auto; }
 .lobby { margin: auto; width: 100%; max-width: 420px; padding: 20px; display: grid; gap: 14px; text-align: center; }
 .lobby .muted { color: var(--chalk-dim); }
 .invite { display: grid; gap: 10px; justify-items: center; }

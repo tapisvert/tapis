@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
+import { connect } from 'node:net';
 import { after, before, test } from 'node:test';
 import WebSocket from 'ws';
 import { Host, Table, TapisClient } from '../src/index.ts';
@@ -100,6 +101,38 @@ test('a page from another origin cannot open the websocket', async () => {
   assert.equal(await from('http://evil.example'), 'refused');
   assert.equal(await from('null'), 'refused');
   assert.equal(await from(`http://127.0.0.1:${port}`), 'open');
+});
+
+test('a refused upgrade whose sender resets the connection does not take the host down', async () => {
+  for (let i = 0; i < 40; i++) {
+    await new Promise<void>((resolve) => {
+      const s = connect(port, '127.0.0.1', () => {
+        s.write(
+          `GET ${i % 2 ? '/ws' : '/nope'} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://evil.example\r\n` +
+            'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n',
+        );
+        setImmediate(() => s.resetAndDestroy());
+      });
+      s.on('error', () => {});
+      s.on('close', () => resolve());
+    });
+  }
+  assert.equal((await get('/t/g%201/')).status, 200);
+});
+
+test('a foreign domain name pointed at the host is refused', async () => {
+  const status = (host: string) =>
+    new Promise<number>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: '/t/g%201/', headers: { host } }, (res) => (res.resume(), resolve(res.statusCode ?? 0)));
+      req.on('error', reject);
+      req.end();
+    });
+  assert.equal(await status(`evil.example:${port}`), 403);
+  for (const ok of ['localhost', '192.168.1.20', '[fe80::1]', 'laptop', 'laptop.local', 'laptop.home.arpa']) {
+    assert.equal(await status(`${ok}:${port}`), 200, ok);
+  }
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { host: `evil.example:${port}`, origin: `http://evil.example:${port}` } });
+  await assert.rejects(new Promise((resolve, reject) => ws.on('open', resolve).on('error', reject)), /403/);
 });
 
 test('a browser and a gRPC client share a table; errors carry gRPC codes', async () => {

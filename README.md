@@ -22,9 +22,10 @@ The rules are a [`Game`](src/game.ts); the browser side is a module exporting
 joining, reconnecting, seats and rematches around it. Then:
 
 ```ts
-import { serveGame } from '@tapisvert/tapis';
+import { hostMain } from '@tapisvert/tapis';
 
-await serveGame(myGame, {
+// Reads --web-port and friends, prints the address and a QR code.
+await hostMain(myGame, {
   id: 'mygame',
   web: { title: 'My Game', module: new URL('./web.js', import.meta.url) },
 });

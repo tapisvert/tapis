@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { LEAVE_ACTION, OPEN_ACTION, START_ACTION } from './actions.ts';
+import { CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from './actions.ts';
 import { type PatchOp, diff } from './diff.ts';
 import { type Game, GameError, type Outcome } from './game.ts';
 import type { Json } from './json.ts';
@@ -67,6 +67,8 @@ interface Seat {
   name: string;
   token: string;
   watchers: number;
+  since: number;      // when it was last connected, or joined
+  requestId: string;  // the join call that made it
   open: boolean;
   left: boolean;
 }
@@ -107,6 +109,7 @@ export class Table<S = Json> {
   #seedSalt = '';
   #startedAt = 0;
   #gameNumber = 0;
+  #version = 0; // survives a cleared table, so versions never repeat
   #events: Event[] = [];
   #watchers = new Set<Watcher>();
   #timers: unknown[] = [];
@@ -129,7 +132,7 @@ export class Table<S = Json> {
   }
 
   get version(): number {
-    return this.#store?.version ?? 0;
+    return this.#store?.version ?? this.#version;
   }
 
   get store(): Readonly<Store<S>> | null {
@@ -160,7 +163,11 @@ export class Table<S = Json> {
     return this.#seats.findIndex((s) => s.token === token && !s.left);
   }
 
-  join(name: string, token = ''): { seat: number; token: string } {
+  // requestId makes joining safe to repeat: when the reply got lost, the same
+  // id returns the seat taken the first time instead of a second one.
+  join(name: string, token = '', requestId = ''): { seat: number; token: string } {
+    const again = requestId ? this.#seats.find((s) => s.requestId === requestId && !s.left) : undefined;
+    if (again && !token) token = again.token;
     if (token) {
       const seat = this.#seatOf(token);
       if (seat < 0) throw new UnknownToken();
@@ -169,25 +176,29 @@ export class Table<S = Json> {
       this.#broadcast();
       return { seat, token };
     }
-    if (this.phase === 'playing') return this.#takeOpenSeat(name);
+    if (this.phase === 'playing') return this.#takeOpenSeat(name, requestId);
     if (this.#seats.filter((s) => !s.left).length >= this.target) throw new GameError('table is full');
     const seat = this.#seats.length;
-    const fresh = this.#entropy(16);
-    this.#seats.push({ name: name || `seat ${seat}`, token: fresh, watchers: 0, open: false, left: false });
+    const fresh = this.#newSeat(name || `seat ${seat}`, requestId);
+    this.#seats.push(fresh);
     if (this.phase === 'waiting' && this.#seats.length === this.target) this.#start();
     else this.#broadcast();
-    return { seat, token: fresh };
+    return { seat, token: fresh.token };
   }
 
-  #takeOpenSeat(name: string): { seat: number; token: string } {
+  #newSeat(name: string, requestId: string): Seat {
+    return { name, token: this.#entropy(16), watchers: 0, since: this.#clock.now(), requestId, open: false, left: false };
+  }
+
+  #takeOpenSeat(name: string, requestId: string): { seat: number; token: string } {
     const seat = this.#seats.findIndex((s) => s.open);
     if (seat < 0) throw new GameError('game already started; watch as a spectator');
     const old = this.#seats[seat];
-    const token = this.#entropy(16);
-    this.#seats[seat] = { name: name || old.name, token, watchers: 0, open: false, left: false };
+    const fresh = this.#newSeat(name || old.name, requestId);
+    this.#seats[seat] = fresh;
     for (const w of this.#watchers) if (w.seat === old) this.#unseat(w);
     this.#broadcast();
-    return { seat, token };
+    return { seat, token: fresh.token };
   }
 
   #unseat(w: Watcher): void {
@@ -195,7 +206,7 @@ export class Table<S = Json> {
     w.local = undefined;
   }
 
-  #leave(seat: number): void {
+  #leave(seat: number): undefined {
     const s = this.#seats[seat];
     for (const w of this.#watchers) if (w.seat === s) this.#unseat(w);
     s.watchers = 0;
@@ -206,51 +217,66 @@ export class Table<S = Json> {
     this.#broadcast();
   }
 
-  #start(): void {
-    this.#seats = this.#seats.filter((s) => !s.left);
-    const version = this.version + 1;
+  #start(): string | undefined {
+    const seats = this.#seats.filter((s) => !s.left);
+    const seed = this.#entropy(16);
+    const seedSalt = this.#entropy(16);
+    const startedAt = this.#clock.now();
+    let store: Store<S>;
+    try {
+      store = createStore(this.game, seats.length, seed, seedSalt, startedAt, this.#gameNumber + 1, this.version + 1);
+    } catch (e) {
+      // A bug in the game. The table stays as it was.
+      console.error(e);
+      this.#broadcast();
+      return 'the game failed to start';
+    }
+    this.#seats = seats;
+    this.#seed = seed;
+    this.#seedSalt = seedSalt;
+    this.#startedAt = startedAt;
     this.#gameNumber++;
     this.#events = [];
-    this.#seed = this.#entropy(16);
-    this.#seedSalt = this.#entropy(16);
-    this.#startedAt = this.#clock.now();
-    this.#store = createStore(
-      this.game,
-      this.#seats.length,
-      this.#seed,
-      this.#seedSalt,
-      this.#startedAt,
-      this.#gameNumber,
-      version,
-    );
+    this.#store = store;
+    this.#afterChange();
+  }
+
+  #clear(caller: Seat | null): string | undefined {
+    const others = this.#seats.filter((s) => s !== caller && !s.left);
+    const recent = others.find((s) => s.watchers > 0 || this.#clock.now() - s.since < CLEAR_AFTER_MS);
+    if (recent) return `${recent.name} ${recent.watchers > 0 ? 'is still connected' : 'was here a moment ago'}`;
+    for (const w of this.#watchers) if (w.seat && w.seat !== caller) this.#unseat(w);
+    this.#version = this.version;
+    this.#store = null;
+    this.#seats = caller ? [caller] : [];
     this.#afterChange();
   }
 
   act(token: string, action: string, args: Json, expectedVersion = 0): ActResult {
     const seat = this.#seatOf(token);
     const refuse = (error: string): ActResult => ({ accepted: false, error, version: this.version });
+    const done = (error?: string): ActResult => (error ? refuse(error) : { accepted: true, version: this.version });
+    if (action === CLEAR_ACTION && (seat >= 0 || !token)) return done(this.#clear(this.#seats[seat] ?? null));
     if (seat < 0) return refuse('unknown seat token');
     if (action === START_ACTION) {
       if (this.phase === 'playing') return refuse('already started');
       if (this.#seats.filter((s) => !s.left).length < this.game.minSeats) return refuse('not enough players');
-      this.#start();
-      return { accepted: true, version: this.version };
+      return done(this.#start());
     }
     if (action === LEAVE_ACTION) {
       if (this.phase === 'playing') return refuse('the game is still running');
-      this.#leave(seat);
-      return { accepted: true, version: this.version };
+      return done(this.#leave(seat));
     }
     if (action === OPEN_ACTION) {
       const target = this.#seats[args as number];
-      if (this.phase !== 'playing') return refuse('no game is running');
       if (!Number.isInteger(args) || !target) return refuse('no such seat');
       if (target.watchers > 0) return refuse(`${target.name} is still connected`);
+      if (this.phase !== 'playing') return done(this.#leave(args as number));
       target.open = true;
       this.#broadcast();
-      return { accepted: true, version: this.version };
+      return done();
     }
-    if (!this.#store) return { accepted: false, error: 'game has not started', version: 0 };
+    if (!this.#store) return { accepted: false, error: 'game has not started', version: this.version };
     if (expectedVersion && expectedVersion !== this.#store.version) {
       return { accepted: false, error: `stale: table is at version ${this.#store.version}`, version: this.#store.version };
     }
@@ -262,6 +288,7 @@ export class Table<S = Json> {
     try {
       this.#store = reduce(this.game, store, event);
     } catch (e) {
+      if (!(e instanceof GameError)) console.error(e);
       const error = e instanceof Error ? e.message : String(e);
       return { accepted: false, error, version: store.version };
     }
@@ -323,7 +350,10 @@ export class Table<S = Json> {
     this.#broadcast();
     return () => {
       if (!this.#watchers.delete(w)) return;
-      if (w.seat) w.seat.watchers--;
+      if (w.seat) {
+        w.seat.watchers--;
+        w.seat.since = this.#clock.now();
+      }
       this.#broadcast();
     };
   }

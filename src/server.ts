@@ -72,9 +72,10 @@ export class Host {
   }
 
   // Serves the browser client and its websocket. Resolves to the bound port.
-  listenWeb(port: number, bind = '0.0.0.0'): Promise<number> {
+  // `hostNames` are the public names it may be reached under, if any.
+  listenWeb(port: number, bind = '0.0.0.0', hostNames: string[] = []): Promise<number> {
     this.#gateway ??= new Gateway(this.service, this.#web);
-    return this.#gateway.listen(port, bind);
+    return this.#gateway.listen(port, bind, hostNames);
   }
 
   async close(): Promise<void> {

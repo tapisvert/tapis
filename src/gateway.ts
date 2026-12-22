@@ -66,15 +66,17 @@ export class Gateway {
   #ping: ReturnType<typeof setInterval> | null = null;
   #port = 0;
   #everywhere = false;
+  #hosts: string[] = [];
 
   constructor(service: TableService, games: Map<string, WebGame>) {
     this.#service = service;
     this.#games = games;
     this.#http.on('upgrade', (req, socket, head) => {
+      socket.on('error', () => socket.destroy());
       // A page from some other site must not reach a table through a browser
       // that happens to be on this network.
       const origin = req.headers.origin;
-      if (req.url !== '/ws' || (origin && !sameHost(origin, req.headers.host))) {
+      if (req.url !== '/ws' || !this.#knownHost(req.headers.host) || (origin && !sameHost(origin, req.headers.host))) {
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n', () => socket.destroy());
         return;
       }
@@ -82,7 +84,22 @@ export class Gateway {
     });
   }
 
-  listen(port: number, bind: string): Promise<number> {
+  // A web page elsewhere can point its own domain name at this machine and so
+  // pass for the same origin. Players come by address or by a name of the local
+  // network; any other name has to be allowed.
+  #knownHost(header: string | undefined): boolean {
+    let name: string;
+    try {
+      name = new URL(`http://${header}`).hostname;
+    } catch {
+      return false;
+    }
+    if (name.startsWith('[') || /^\d+(\.\d+){3}$/.test(name) || !name.includes('.')) return true;
+    return /\.(local|lan|home|internal|localdomain|home\.arpa|localhost)$/.test(name) || this.#hosts.includes(name);
+  }
+
+  listen(port: number, bind: string, hosts: string[] = []): Promise<number> {
+    this.#hosts = hosts.map((h) => h.toLowerCase());
     return new Promise((resolve, reject) => {
       this.#http.once('error', reject);
       this.#http.listen(port, bind, () => {
@@ -165,6 +182,7 @@ export class Gateway {
 
   async #serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'text/plain', 'method not allowed');
+    if (!this.#knownHost(req.headers.host)) return send(res, 403, 'text/plain', 'unknown host name; see --host-name');
     let url: URL;
     let path: string[];
     try {

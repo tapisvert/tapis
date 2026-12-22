@@ -1,6 +1,6 @@
 // What a browser gets for `import ... from '@tapisvert/tapis'`: the parts of
 // the engine that run without Node, so a game module can be loaded by both.
-export { LEAVE_ACTION, OPEN_ACTION, START_ACTION } from '../actions.ts';
+export { CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from '../actions.ts';
 export { commitmentHash, verifyReveal } from '../commit.ts';
 export { GameError } from '../game.ts';
 export { canonicalJson, type Json } from '../json.ts';

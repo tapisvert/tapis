@@ -21,7 +21,9 @@ export interface WebClientOptions {
   token?: string;
   onView(view: View): void;
   onLink?(state: LinkState): void;
-  onToken?(token: string): void; // '' when the host no longer knows it
+  onToken?(token: string): void;
+  // The host does not know this token any more. May return another to try.
+  onLostSeat?(token: string): string;
   onError?(e: Error): void;
 }
 
@@ -75,8 +77,9 @@ export class WebClient {
     this.#drop();
   }
 
-  async join(name: string): Promise<void> {
-    const r = await this.#call({ join: { table_id: this.#o.tableId, name, seat_token: '' } });
+  // Repeat a join that failed with the same requestId, or it may take two seats.
+  async join(name: string, requestId: string): Promise<void> {
+    const r = await this.#call({ join: { table_id: this.#o.tableId, name, seat_token: '', request_id: requestId } });
     this.#setToken(r.join.seat_token);
     this.#watch();
   }
@@ -97,6 +100,11 @@ export class WebClient {
   // Forget the seat and go on as a spectator.
   forget(): void {
     this.#setToken('');
+    this.#watch();
+  }
+
+  #lostSeat(): void {
+    this.#token = this.#o.onLostSeat?.(this.#token) ?? '';
     this.#watch();
   }
 
@@ -206,7 +214,7 @@ export class WebClient {
 
   #receive(f: Any): void {
     if (f.id === this.#watchId) {
-      if (f.error?.code === 'PERMISSION_DENIED' && this.#token) this.forget();
+      if (f.error?.code === 'PERMISSION_DENIED' && this.#token) this.#lostSeat();
       else if (f.error) this.#o.onError?.(new CallFailed(f.error.code, f.error.message));
       else if (f.update) {
         try {

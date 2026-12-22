@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LEAVE_ACTION, OPEN_ACTION, replay, START_ACTION, Table, type Update, ViewTracker } from '../src/index.ts';
+import { CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, replay, START_ACTION, Table, type Update, ViewTracker } from '../src/index.ts';
 import { counterEntropy, FakeClock, guess } from './fixtures.ts';
 
 function setup(seats = 2) {
@@ -226,4 +226,79 @@ test('a deadline further away than a timer can hold does not fire early', () => 
   clock.advance(1000);
   assert.equal((table.store?.game as any).turn, 1);
   assert.ok(Math.max(...longest) <= 0x7fffffff);
+});
+
+test('repeating a join with the same request id returns the same seat', () => {
+  const { table } = seated([], 2);
+  const a = table.join('a', '', 'r1');
+  assert.deepEqual(table.join('a', '', 'r1'), a);
+  const b = table.join('b', '', 'r2');
+  assert.equal(b.seat, 1);
+  assert.equal(table.phase, 'playing');
+  assert.deepEqual(table.join('b', '', 'r2'), b, 'also when that join started the game');
+});
+
+test('a table is cleared only once everybody else has been gone for a while', () => {
+  const { clock, table, tokens } = seated(['a', 'b'], 2);
+  const stop = [table.watch(tokens[0], () => {}), table.watch(tokens[1], () => {})];
+  const views: Update[] = [];
+  table.watch('', (u) => views.push(u));
+  assert.match(table.act('', CLEAR_ACTION, null).error as string, /a is still connected/);
+  assert.match(table.act('bogus', CLEAR_ACTION, null).error as string, /unknown seat token/);
+  stop[0]();
+  clock.advance(CLEAR_AFTER_MS - 1);
+  assert.match(table.act(tokens[1], CLEAR_ACTION, null).error as string, /a moment ago/);
+  clock.advance(1);
+  const version = table.version;
+  assert.equal(table.act(tokens[1], CLEAR_ACTION, null).accepted, true, 'the player who stayed may clear it');
+  assert.equal(table.phase, 'waiting');
+  assert.deepEqual(table.seats().map((s) => s.name), ['b']);
+  assert.throws(() => table.join('', tokens[0]), /unknown seat token/);
+  assert.equal(views.at(-1)?.phase, 'waiting');
+  table.join('c');
+  assert.equal(table.phase, 'playing');
+  assert.ok(table.version > version);
+  assert.ok('snapshot' in (views.at(-1)?.global as object));
+  stop[1]();
+  clock.advance(CLEAR_AFTER_MS);
+  assert.equal(table.act('', CLEAR_ACTION, null).accepted, true, 'and so may a newcomer once nobody is left');
+  assert.deepEqual(table.seats(), []);
+  const at = clock.t;
+  clock.advance(5000);
+  assert.equal(clock.t, at + 5000, 'the old game stopped its clock');
+});
+
+test('an absent player can be dropped between games', () => {
+  const { table, tokens } = seated(['a', 'b']);
+  const stop = table.watch(tokens[0], () => {});
+  assert.match(table.act(tokens[1], OPEN_ACTION, 0).error as string, /still connected/);
+  stop();
+  assert.equal(table.act(tokens[1], OPEN_ACTION, 0).accepted, true);
+  assert.deepEqual(table.seats().map((s) => s.name), ['b']);
+});
+
+test('a game that fails to start leaves the finished one and its seats alone', (t) => {
+  t.mock.method(console, 'error', () => {});
+  let broken = false;
+  const flaky: typeof guess = {
+    ...guess,
+    setup(ctx) {
+      if (broken) throw new Error('bug');
+      return guess.setup(ctx);
+    },
+    localScene: (s, seat) => ({ seat, notes: s.notes[seat] }),
+  };
+  const table = new Table(flaky, { id: 't', seats: 3, clock: new FakeClock(), entropy: counterEntropy() });
+  const [a, b] = ['a', 'b', 'c'].map((n) => table.join(n).token);
+  const seen: Update[] = [];
+  table.watch(b, (u) => seen.push(u));
+  table.act(a, 'guess', secret(table));
+  table.act(a, LEAVE_ACTION, null);
+  broken = true;
+  assert.match(table.act(b, START_ACTION, null).error as string, /failed to start/);
+  assert.equal(seen.at(-1)?.seat, 1);
+  assert.equal(seen.at(-1)?.local, undefined, 'nobody is shown another hand');
+  broken = false;
+  assert.equal(table.act(b, START_ACTION, null).accepted, true);
+  assert.equal(seen.at(-1)?.seat, 0);
 });

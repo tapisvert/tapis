@@ -49,7 +49,7 @@ export class TableService {
   join(req: Any): Any {
     const t = this.#table(req);
     try {
-      const r = t.join(text(req.name).trim().slice(0, 40), text(req.seat_token));
+      const r = t.join(text(req.name).trim().slice(0, 40), text(req.seat_token), text(req.request_id));
       return { seat: r.seat, seat_token: r.token };
     } catch (e) {
       throw asCallError(e);

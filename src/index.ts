@@ -1,4 +1,4 @@
-export { LEAVE_ACTION, OPEN_ACTION, START_ACTION } from './actions.ts';
+export { CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from './actions.ts';
 export { TapisClient } from './client.ts';
 export { commitmentHash, verifyReveal } from './commit.ts';
 export { applyPatch, diff, type PatchOp } from './diff.ts';
@@ -8,7 +8,7 @@ export { canonicalJson, type Json } from './json.ts';
 export { PROTO_PATH } from './proto.ts';
 export { Rng, type RngState } from './rng.ts';
 export { Host } from './server.ts';
-export { serveGame, type ServeOptions, terminalQr } from './run.ts';
+export { HOST_OPTIONS, hostMain, serveGame, type ServeOptions, terminalQr } from './run.ts';
 export { type Event, reduce, SEED_ID, type Store } from './store.ts';
 export { type Clock, type Phase, type Record_ as GameRecord, replay, type SeatInfo, systemClock, Table, type Update } from './table.ts';
 export { type View, ViewTracker } from './view.ts';

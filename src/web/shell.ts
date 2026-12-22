@@ -1,4 +1,4 @@
-import { LEAVE_ACTION, OPEN_ACTION, START_ACTION } from '../actions.ts';
+import { CLEAR_ACTION, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from '../actions.ts';
 import type { Json } from '../json.ts';
 import type { SeatInfo } from '../table.ts';
 import type { View } from '../view.ts';
@@ -56,6 +56,10 @@ function defaultResult(v: View): string {
   return `${names.join(' and ')} ${names.length === 1 ? 'wins' : 'win'}`;
 }
 
+function randomId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export function startShell(app: HTMLElement, game: GameModule, config: Config): void {
   // ?as=x keeps separate seats for several players sharing one browser.
   const who = new URLSearchParams(location.search).get('as') ?? '';
@@ -102,7 +106,7 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
   let view: View | null = null;
   let token = isTable ? '' : store.get(key);
   let screen: GameScreen | null = null;
-  let mounted = -1;
+  let mounted = '';
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let toast: HTMLElement | null = null;
 
@@ -124,9 +128,18 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     },
     onLink: showLink,
     onToken(t) {
-      if (!t && token) say('This seat is no longer yours. Join again to play.');
       token = t;
       store.set(key, t);
+    },
+    onLostSeat(old) {
+      // Another tab may have joined again since and stored a new token.
+      const other = store.get(key);
+      token = other === old ? '' : other;
+      if (!token) {
+        store.set(key, '');
+        say('This seat is no longer yours. Join again to play.');
+      }
+      return token;
     },
     onError: (e) => {
       console.error(e);
@@ -197,11 +210,14 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
           el('button', { class: 'quiet', onclick: () => page('Move to another device', moveSeat()) }, 'Move my seat to another device'),
         );
       }
+      if (view && deserted(view) && (view.phase === 'playing' || !seated) && view.seats.length) {
+        items.append(el('button', { class: 'quiet', onclick: () => (close(), clearTable()) }, 'Clear the table'));
+      }
       if (seated && view?.phase !== 'playing') {
         items.append(el('button', { class: 'quiet', onclick: () => (close(), void leave()) }, 'Leave the table'));
       }
-      if (!isTable) items.append(el('a', { class: 'button', href: 'table' }, 'Use this device as the table'));
-      else items.append(el('a', { class: 'button', href: './' }, 'Play on this device'));
+      if (!isTable) items.append(el('a', { class: 'button', href: `table${location.search}` }, 'Use this device as the table'));
+      else items.append(el('a', { class: 'button', href: `./${location.search}` }, 'Play on this device'));
       if (document.fullscreenEnabled) {
         items.append(el('button', { class: 'quiet', onclick: () => (close(), toggleFullscreen()) }, 'Full screen'));
       }
@@ -249,22 +265,34 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
           el('span', { class: 'name' }, s.name),
           note && el('span', { class: 'note' }, note),
         );
-        if (!s.connected && !s.open && v.phase === 'playing' && v.seat !== null) {
-          item.append(el('button', { class: 'quiet', onclick: () => freeSeat(s) }, 'Replace'));
+        if (!s.connected && !s.open && !s.left && v.seat !== null) {
+          item.append(el('button', { class: 'quiet', onclick: () => freeSeat(s, v) }, v.phase === 'playing' ? 'Replace' : 'Remove'));
         }
         return item;
       }),
     );
   }
 
-  function freeSeat(s: SeatInfo): void {
-    if (confirm(`Let somebody else take over from ${s.name}? They will see ${s.name}'s hand.`)) void act(OPEN_ACTION, s.seat);
+  function freeSeat(s: SeatInfo, v: View): void {
+    const question =
+      v.phase === 'playing' ? `Let somebody else take over from ${s.name}? They will see what ${s.name} sees.` : `Remove ${s.name} from the table?`;
+    if (confirm(question)) void act(OPEN_ACTION, s.seat);
+  }
+
+  // Everybody else is gone, so this device may wipe the table.
+  function deserted(v: View): boolean {
+    return v.seats.every((s) => s.seat === v.seat || !s.connected);
+  }
+
+  function clearTable(): void {
+    if (confirm('Clear the table? The game and the seats of everybody who is away are gone.')) void act(CLEAR_ACTION);
   }
 
   function joinForm(label: string): HTMLElement {
     const nameKey = `tapis.name.${who}`;
     const input = el('input', { name: 'name', placeholder: 'Your name', maxlength: 40, autocomplete: 'nickname', 'aria-label': 'Your name' });
     input.value = store.get(nameKey);
+    const button = el('button', {}, label);
     const form = el(
       'form',
       {
@@ -277,12 +305,18 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
             return;
           }
           store.set(nameKey, name);
-          void attempt(() => client.join(name));
+          button.disabled = true;
+          const pending = store.get(`${key}.join`) || randomId();
+          store.set(`${key}.join`, pending);
+          void attempt(async () => {
+            await client.join(name, pending);
+            store.set(`${key}.join`, '');
+          }).finally(() => (button.disabled = false));
         },
       },
       el('h1', {}, config.title),
       input,
-      el('button', {}, label),
+      button,
     );
     return form;
   }
@@ -294,7 +328,7 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     if (lobbyKind === kind) return;
     lobbyKind = kind;
     screen = null;
-    mounted = -1;
+    mounted = '';
     stage.replaceChildren(make());
   }
 
@@ -335,11 +369,13 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     }
 
     lobbyKind = '';
-    if (!screen || mounted !== v.gameNumber) {
+    // The seed's commitment tells games apart even across a restart of the host.
+    const id = `${v.gameNumber} ${v.commitments.get('tapis.seed')}`;
+    if (!screen || mounted !== id) {
       const root = el('div', { class: 'game' });
       stage.replaceChildren(root);
       screen = game.mount(root, handle);
-      mounted = v.gameNumber;
+      mounted = id;
     }
     screen.update(v);
 
@@ -351,7 +387,7 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
           el('button', { onclick: () => takeOver() }, 'Take it'),
         );
         result.hidden = false;
-      }
+      } else if (v.seat === null && deserted(v)) offerClear();
       return;
     }
     result.replaceChildren(el('strong', {}, game.result?.(v) ?? defaultResult(v)));
@@ -360,7 +396,13 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
         const enough = present >= config.minSeats;
         result.append(el('button', { onclick: () => void act(START_ACTION), disabled: !enough }, enough ? 'Play again' : 'Waiting for players'));
       } else if (present < config.maxSeats) result.append(el('button', { onclick: () => takeOver() }, 'Join the next game'));
+      else if (deserted(v)) return offerClear();
     }
+    result.hidden = false;
+  }
+
+  function offerClear(): void {
+    result.replaceChildren(el('strong', {}, 'Nobody is here'), el('button', { onclick: clearTable }, 'Start afresh'));
     result.hidden = false;
   }
 

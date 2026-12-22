@@ -24,9 +24,11 @@ service Table {
 
   // Submit an action for a seat. Names starting with "tapis." belong to the
   // engine: tapis.start (start the first or the next game with whoever is
-  // seated), tapis.leave (give up the caller's seat, not during a game) and
+  // seated), tapis.leave (give up the caller's seat, not during a game),
   // tapis.open (args: a seat number; let somebody take over the seat of a
-  // player who has disconnected).
+  // player who has disconnected, or drop it between games) and tapis.clear
+  // (empty a table whose other players are all gone; the only one that works
+  // without a seat token).
   // The engine runs the game's reducer; the
   // result reaches every watcher as an Update.
   rpc Act(ActRequest) returns (ActReply);
@@ -65,6 +67,10 @@ message JoinRequest {
   string table_id = 1;
   string name = 2;
   string seat_token = 3;   // set to reclaim a seat; empty for a new seat
+  // A random id chosen by the client. Repeating a call whose reply got lost
+  // with the same id returns the same seat. Optional, and as secret as the
+  // seat token until the reply is in.
+  string request_id = 4;
 }
 
 message JoinReply {

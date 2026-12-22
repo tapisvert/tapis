@@ -106,7 +106,9 @@ them, so a game can rotate who begins, and each has its own seed and record.
 Between games a player gives up a seat with `tapis.leave`. During a game a
 seat whose player has disconnected can be opened with `tapis.open`, and the
 next person to join takes it over, hand included; the old token works until
-somebody does.
+somebody does. A newcomer can empty a table with `tapis.clear` once all its
+players have been gone for a minute. A `Join` whose reply got lost can be
+repeated with the same `request_id` without taking a second seat.
 
 ## Layers
 
@@ -175,7 +177,9 @@ middle that everybody sees.
 
 A LAN page is plain http, which costs some browser features: no
 `crypto.subtle` (the engine carries its own SHA-256 to check reveals), no wake
-lock and no service worker. A phone whose screen locks loses its socket
+lock and no service worker. The host answers only to addresses and local
+names, so a web page elsewhere cannot point its own domain at it and pass for
+the same origin. A phone whose screen locks loses its socket
 without a close event on either side. The host therefore pings every five
 seconds and shows a silent player as away, and the page probes the host when
 it becomes visible again and reconnects. Deadlines are shown on the host's
