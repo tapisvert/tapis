@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from './actions.ts';
 import { type PatchOp, diff } from './diff.ts';
 import { type Game, GameError, type Outcome } from './game.ts';
 import type { Json } from './json.ts';
@@ -11,9 +12,14 @@ export interface SeatInfo {
   seat: number;
   name: string;
   connected: boolean;
+  open: boolean; // its player is gone; anyone may join it mid-game
+  left: boolean; // walked away after the game; dropped when the next one starts
 }
 
 export interface Update {
+  gameNumber: number; // 0 before the first game; a new number means the scenes start over
+  seat: number | null; // the watcher's own seat, null for a spectator
+  now: number; // host clock, so a client can show deadlines without trusting its own
   version: number;
   phase: Phase;
   global?: Scene;
@@ -50,22 +56,32 @@ export interface ActResult {
   version: number;
 }
 
+export class UnknownToken extends GameError {
+  constructor() {
+    super('unknown seat token');
+    this.name = 'UnknownToken';
+  }
+}
+
 interface Seat {
   name: string;
   token: string;
   watchers: number;
+  since: number;      // when it was last connected, or joined
+  requestId: string;  // the join call that made it
+  open: boolean;
+  left: boolean;
 }
 
 interface Watcher {
-  seat: number | null;
+  seat: Seat | null;
   send: (u: Update) => void;
+  gameNumber: number;
   global?: Json;
   local?: Json;
   commitments: Set<string>;
   reveals: Set<string>;
 }
-
-export const START_ACTION = 'tapis.start';
 
 // Everything needed to re-run a finished game and check the server played it
 // straight: the seed (revealed at the end), its salt, the start time and the
@@ -74,6 +90,7 @@ export interface Record_ {
   gameId: string;
   gameVersion: string;
   seats: number;
+  gameNumber: number;
   seed: string;
   seedSalt: string;
   startedAt: number;
@@ -91,9 +108,12 @@ export class Table<S = Json> {
   #seed = '';
   #seedSalt = '';
   #startedAt = 0;
+  #gameNumber = 0;
+  #version = 0; // survives a cleared table, so versions never repeat
   #events: Event[] = [];
   #watchers = new Set<Watcher>();
   #timers: unknown[] = [];
+  #closed = false;
 
   constructor(game: Game<S>, opts: TableOptions = {}) {
     this.game = game;
@@ -112,7 +132,7 @@ export class Table<S = Json> {
   }
 
   get version(): number {
-    return this.#store?.version ?? 0;
+    return this.#store?.version ?? this.#version;
   }
 
   get store(): Readonly<Store<S>> | null {
@@ -120,7 +140,7 @@ export class Table<S = Json> {
   }
 
   seats(): SeatInfo[] {
-    return this.#seats.map((s, seat) => ({ seat, name: s.name, connected: s.watchers > 0 }));
+    return this.#seats.map((s, seat) => ({ seat, name: s.name, connected: s.watchers > 0, open: s.open, left: s.left }));
   }
 
   // Only meaningful once finished: before that the seed is still secret.
@@ -129,7 +149,8 @@ export class Table<S = Json> {
     return {
       gameId: this.game.id,
       gameVersion: this.game.version,
-      seats: this.#seats.length,
+      seats: (this.#store as Store<S>).seats,
+      gameNumber: this.#gameNumber,
       seed: this.#seed,
       seedSalt: this.#seedSalt,
       startedAt: this.#startedAt,
@@ -139,45 +160,123 @@ export class Table<S = Json> {
 
   #seatOf(token: string): number {
     if (!token) return -1;
-    return this.#seats.findIndex((s) => s.token === token);
+    return this.#seats.findIndex((s) => s.token === token && !s.left);
   }
 
-  join(name: string, token = ''): { seat: number; token: string } {
+  // requestId makes joining safe to repeat: when the reply got lost, the same
+  // id returns the seat taken the first time instead of a second one.
+  join(name: string, token = '', requestId = ''): { seat: number; token: string } {
+    const again = requestId ? this.#seats.find((s) => s.requestId === requestId && !s.left) : undefined;
+    if (again && !token) token = again.token;
     if (token) {
       const seat = this.#seatOf(token);
-      if (seat < 0) throw new GameError('unknown seat token');
+      if (seat < 0) throw new UnknownToken();
       if (name) this.#seats[seat].name = name;
+      this.#seats[seat].open = false;
       this.#broadcast();
       return { seat, token };
     }
-    if (this.phase !== 'waiting') throw new GameError('game already started; watch as a spectator');
-    if (this.#seats.length >= this.target) throw new GameError('table is full');
+    if (this.phase === 'playing') return this.#takeOpenSeat(name, requestId);
+    if (this.#seats.filter((s) => !s.left).length >= this.target) throw new GameError('table is full');
     const seat = this.#seats.length;
-    const fresh = this.#entropy(16);
-    this.#seats.push({ name: name || `seat ${seat}`, token: fresh, watchers: 0 });
-    if (this.#seats.length === this.target) this.#start();
+    const fresh = this.#newSeat(name || `seat ${seat}`, requestId);
+    this.#seats.push(fresh);
+    if (this.phase === 'waiting' && this.#seats.length === this.target) this.#start();
     else this.#broadcast();
-    return { seat, token: fresh };
+    return { seat, token: fresh.token };
   }
 
-  #start(): void {
-    this.#seed = this.#entropy(16);
-    this.#seedSalt = this.#entropy(16);
-    this.#startedAt = this.#clock.now();
-    this.#store = createStore(this.game, this.#seats.length, this.#seed, this.#seedSalt, this.#startedAt);
+  #newSeat(name: string, requestId: string): Seat {
+    return { name, token: this.#entropy(16), watchers: 0, since: this.#clock.now(), requestId, open: false, left: false };
+  }
+
+  #takeOpenSeat(name: string, requestId: string): { seat: number; token: string } {
+    const seat = this.#seats.findIndex((s) => s.open);
+    if (seat < 0) throw new GameError('game already started; watch as a spectator');
+    const old = this.#seats[seat];
+    const fresh = this.#newSeat(name || old.name, requestId);
+    this.#seats[seat] = fresh;
+    for (const w of this.#watchers) if (w.seat === old) this.#unseat(w);
+    this.#broadcast();
+    return { seat, token: fresh.token };
+  }
+
+  #unseat(w: Watcher): void {
+    w.seat = null;
+    w.local = undefined;
+  }
+
+  #leave(seat: number): undefined {
+    const s = this.#seats[seat];
+    for (const w of this.#watchers) if (w.seat === s) this.#unseat(w);
+    s.watchers = 0;
+    // After a game the result still refers to seat numbers, so the seat stays
+    // in place until the next game renumbers them.
+    if (this.phase === 'finished') s.left = true;
+    else this.#seats.splice(seat, 1);
+    this.#broadcast();
+  }
+
+  #start(): string | undefined {
+    const seats = this.#seats.filter((s) => !s.left);
+    const seed = this.#entropy(16);
+    const seedSalt = this.#entropy(16);
+    const startedAt = this.#clock.now();
+    let store: Store<S>;
+    try {
+      store = createStore(this.game, seats.length, seed, seedSalt, startedAt, this.#gameNumber + 1, this.version + 1);
+    } catch (e) {
+      // A bug in the game. The table stays as it was.
+      console.error(e);
+      this.#broadcast();
+      return 'the game failed to start';
+    }
+    this.#seats = seats;
+    this.#seed = seed;
+    this.#seedSalt = seedSalt;
+    this.#startedAt = startedAt;
+    this.#gameNumber++;
+    this.#events = [];
+    this.#store = store;
+    this.#afterChange();
+  }
+
+  #clear(caller: Seat | null): string | undefined {
+    const others = this.#seats.filter((s) => s !== caller && !s.left);
+    const recent = others.find((s) => s.watchers > 0 || this.#clock.now() - s.since < CLEAR_AFTER_MS);
+    if (recent) return `${recent.name} ${recent.watchers > 0 ? 'is still connected' : 'was here a moment ago'}`;
+    for (const w of this.#watchers) if (w.seat && w.seat !== caller) this.#unseat(w);
+    this.#version = this.version;
+    this.#store = null;
+    this.#seats = caller ? [caller] : [];
     this.#afterChange();
   }
 
   act(token: string, action: string, args: Json, expectedVersion = 0): ActResult {
     const seat = this.#seatOf(token);
-    if (seat < 0) return { accepted: false, error: 'unknown seat token', version: this.version };
+    const refuse = (error: string): ActResult => ({ accepted: false, error, version: this.version });
+    const done = (error?: string): ActResult => (error ? refuse(error) : { accepted: true, version: this.version });
+    if (action === CLEAR_ACTION && (seat >= 0 || !token)) return done(this.#clear(this.#seats[seat] ?? null));
+    if (seat < 0) return refuse('unknown seat token');
     if (action === START_ACTION) {
-      if (this.phase !== 'waiting') return { accepted: false, error: 'already started', version: this.version };
-      if (this.#seats.length < this.game.minSeats) return { accepted: false, error: 'not enough players', version: this.version };
-      this.#start();
-      return { accepted: true, version: this.version };
+      if (this.phase === 'playing') return refuse('already started');
+      if (this.#seats.filter((s) => !s.left).length < this.game.minSeats) return refuse('not enough players');
+      return done(this.#start());
     }
-    if (!this.#store) return { accepted: false, error: 'game has not started', version: 0 };
+    if (action === LEAVE_ACTION) {
+      if (this.phase === 'playing') return refuse('the game is still running');
+      return done(this.#leave(seat));
+    }
+    if (action === OPEN_ACTION) {
+      const target = this.#seats[args as number];
+      if (!Number.isInteger(args) || !target) return refuse('no such seat');
+      if (target.watchers > 0) return refuse(`${target.name} is still connected`);
+      if (this.phase !== 'playing') return done(this.#leave(args as number));
+      target.open = true;
+      this.#broadcast();
+      return done();
+    }
+    if (!this.#store) return { accepted: false, error: 'game has not started', version: this.version };
     if (expectedVersion && expectedVersion !== this.#store.version) {
       return { accepted: false, error: `stale: table is at version ${this.#store.version}`, version: this.#store.version };
     }
@@ -189,6 +288,7 @@ export class Table<S = Json> {
     try {
       this.#store = reduce(this.game, store, event);
     } catch (e) {
+      if (!(e instanceof GameError)) console.error(e);
       const error = e instanceof Error ? e.message : String(e);
       return { accepted: false, error, version: store.version };
     }
@@ -201,37 +301,59 @@ export class Table<S = Json> {
     for (const t of this.#timers) this.#clock.clearTimer(t);
     this.#timers = [];
     const store = this.#store;
-    if (store && !store.finished) {
+    if (store && !store.finished && !this.#closed) {
       for (const [id, at] of Object.entries(store.deadlines)) {
-        const delay = Math.max(0, at - this.#clock.now());
+        // setTimeout takes at most 2^31 - 1 ms; a longer wait re-arms.
+        const delay = Math.min(Math.max(0, at - this.#clock.now()), 0x7fffffff);
         this.#timers.push(this.#clock.setTimer(() => this.#fire(id), delay));
       }
     }
     this.#broadcast();
   }
 
+  // Stops the clock. A game with a deadline running would otherwise keep the
+  // process alive for good.
+  close(): void {
+    this.#closed = true;
+    for (const t of this.#timers) this.#clock.clearTimer(t);
+    this.#timers = [];
+    this.#watchers.clear();
+  }
+
   #fire(id: string): void {
     const store = this.#store;
     if (!store || !(id in store.deadlines)) return;
-    // A timer may wake a little early; the reducer refuses, so re-arm.
-    const at = Math.max(this.#clock.now(), store.deadlines[id]);
+    const due = store.deadlines[id];
+    // A timer may wake a few ms early, which counts as on time.
+    if (due - this.#clock.now() > 50) {
+      this.#timers.push(this.#clock.setTimer(() => this.#fire(id), Math.min(due - this.#clock.now(), 0x7fffffff)));
+      return;
+    }
+    const at = Math.max(this.#clock.now(), due);
     const r = this.#dispatch({ type: 'expire', at, id });
-    if (!r.accepted) this.#afterChange();
+    // A game that refuses its own deadline is broken. Do not re-arm here: the
+    // deadline is already due, so that would spin. The next change retries it.
+    if (!r.accepted) console.error(`${this.game.id}: deadline ${id} was refused: ${r.error}`);
   }
 
   watch(token: string, send: (u: Update) => void): () => void {
-    let seat: number | null = null;
+    let seat: Seat | null = null;
     if (token) {
-      seat = this.#seatOf(token);
-      if (seat < 0) throw new GameError('unknown seat token');
+      const i = this.#seatOf(token);
+      if (i < 0) throw new UnknownToken();
+      seat = this.#seats[i];
+      seat.watchers++;
+      seat.open = false;
     }
-    const w: Watcher = { seat, send, commitments: new Set(), reveals: new Set() };
+    const w: Watcher = { seat, send, gameNumber: this.#gameNumber, commitments: new Set(), reveals: new Set() };
     this.#watchers.add(w);
-    if (seat !== null) this.#seats[seat].watchers++;
     this.#broadcast();
     return () => {
       if (!this.#watchers.delete(w)) return;
-      if (seat !== null) this.#seats[seat].watchers--;
+      if (w.seat) {
+        w.seat.watchers--;
+        w.seat.since = this.#clock.now();
+      }
       this.#broadcast();
     };
   }
@@ -242,7 +364,18 @@ export class Table<S = Json> {
 
   #updateFor(w: Watcher): Update {
     const store = this.#store;
+    if (w.gameNumber !== this.#gameNumber) {
+      w.gameNumber = this.#gameNumber;
+      w.global = undefined;
+      w.local = undefined;
+      w.commitments.clear();
+      w.reveals.clear();
+    }
+    const seat = w.seat ? this.#seats.indexOf(w.seat) : null;
     const u: Update = {
+      gameNumber: this.#gameNumber,
+      seat,
+      now: this.#clock.now(),
       version: this.version,
       phase: this.phase,
       commitments: [],
@@ -258,8 +391,9 @@ export class Table<S = Json> {
       return [ops.length ? { patch: ops } : undefined, next];
     };
     [u.global, w.global] = scene(w.global, this.game.globalScene(store.game));
-    if (w.seat !== null && this.game.localScene) {
-      [u.local, w.local] = scene(w.local, this.game.localScene(store.game, w.seat));
+    // Someone who sat down after the game ended has no part in its scenes.
+    if (seat !== null && seat < store.seats && this.game.localScene) {
+      [u.local, w.local] = scene(w.local, this.game.localScene(store.game, seat));
     }
     for (const c of commitmentsOf(store as Store<unknown>)) {
       if (!w.commitments.has(c.id)) {
@@ -281,7 +415,7 @@ export class Table<S = Json> {
 // Re-runs a finished game from its record. Throws if any recorded event is
 // rejected, which is what a cheating server would produce.
 export function replay<S>(game: Game<S>, rec: Record_): Store<S> {
-  let store = createStore(game, rec.seats, rec.seed, rec.seedSalt, rec.startedAt);
+  let store = createStore(game, rec.seats, rec.seed, rec.seedSalt, rec.startedAt, rec.gameNumber);
   for (const e of rec.events) store = reduce(game, store, e);
   return store;
 }

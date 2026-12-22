@@ -1,0 +1,418 @@
+import { CLEAR_ACTION, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from '../actions.ts';
+import type { Json } from '../json.ts';
+import type { SeatInfo } from '../table.ts';
+import type { View } from '../view.ts';
+import { type LinkState, WebClient } from './client.ts';
+import { el } from './dom.ts';
+
+// What a game's browser module exports. The shell does the rest: joining, the
+// seat token, reconnecting, who sits where, starting and restarting.
+export interface GameModule {
+  // Called once per game, with an empty element to draw in.
+  mount(root: HTMLElement, table: TableHandle): GameScreen;
+  // Seats the table is waiting for; the shell marks them.
+  active?(view: View): number[];
+  // One line for the end of the game. Default: who won.
+  result?(view: View): string;
+  // CSS, added to the page once.
+  style?: string;
+}
+
+export interface GameScreen {
+  update(view: View): void;
+}
+
+export interface TableHandle {
+  // "table" is the big screen everybody sees, "player" somebody's own device.
+  screen: 'table' | 'player';
+  // Sends an action for this device's seat. A refusal is shown to the player;
+  // the result says whether it went through. The host refuses it if the table
+  // changed since the last update(); pass anyVersion for an action that stays
+  // right whatever the others are doing.
+  act(action: string, args?: Json, anyVersion?: boolean): Promise<boolean>;
+  // The host's clock in ms, comparable with view.deadlines.
+  now(): number;
+}
+
+interface Config {
+  tableId: string;
+  title: string;
+  screen: 'table' | 'player';
+  joinUrls: string[];
+  minSeats: number;
+  maxSeats: number;
+}
+
+export function seatName(view: View, seat: number): string {
+  return view.seats[seat]?.name ?? `seat ${seat + 1}`;
+}
+
+function defaultResult(v: View): string {
+  const o = v.outcome;
+  if (!o) return '';
+  if (o.draw || !o.winners.length) return 'Draw';
+  if (v.seat !== null && o.winners.includes(v.seat)) return o.winners.length === 1 ? 'You win!' : 'You share the win!';
+  const names = o.winners.map((s) => seatName(v, s));
+  return `${names.join(' and ')} ${names.length === 1 ? 'wins' : 'win'}`;
+}
+
+function randomId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function startShell(app: HTMLElement, game: GameModule, config: Config): void {
+  // ?as=x keeps separate seats for several players sharing one browser.
+  const who = new URLSearchParams(location.search).get('as') ?? '';
+  const key = `tapis.${config.tableId}.${who}`;
+  const store = {
+    get: (k: string) => {
+      try {
+        return localStorage.getItem(k) ?? '';
+      } catch {
+        return '';
+      }
+    },
+    set: (k: string, v: string) => {
+      try {
+        if (v) localStorage.setItem(k, v);
+        else localStorage.removeItem(k);
+      } catch {
+        // Storage can be blocked; the seat then lasts until the page closes.
+      }
+    },
+  };
+  const isTable = config.screen === 'table';
+
+  // "Move to another device" is a link with the seat token after the "#",
+  // which browsers do not send to a server.
+  const moved = /^#seat=([0-9a-f]+)$/.exec(location.hash)?.[1] ?? '';
+  if (moved) {
+    if (!isTable) store.set(key, moved);
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+
+  if (game.style) document.head.append(el('style', {}, game.style));
+  document.body.classList.add(`screen-${config.screen}`);
+
+  const strip = el('div', { class: 'strip', role: 'status', hidden: true });
+  const title = el('span', { class: 'title' }, config.title);
+  const menuButton = el('button', { class: 'quiet', onclick: () => openMenu() }, 'Menu');
+  const bar = el('header', { class: 'bar' }, title, menuButton);
+  const seats = el('ul', { class: 'seats' });
+  const stage = el('main', { class: 'stage' });
+  const result = el('div', { class: 'result', role: 'status', hidden: true });
+  app.replaceChildren(strip, bar, seats, stage, result);
+
+  let view: View | null = null;
+  let token = isTable ? '' : store.get(key);
+  let screen: GameScreen | null = null;
+  let mounted = '';
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let toast: HTMLElement | null = null;
+
+  const say = (text: string) => {
+    toast?.remove();
+    clearTimeout(toastTimer);
+    toast = el('div', { class: 'toast', role: 'alert' }, text);
+    document.body.append(toast);
+    toastTimer = setTimeout(() => toast?.remove(), 3500);
+  };
+
+  const client = new WebClient({
+    url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
+    tableId: config.tableId,
+    token,
+    onView(v) {
+      view = v;
+      render(v);
+    },
+    onLink: showLink,
+    onToken(t) {
+      token = t;
+      store.set(key, t);
+    },
+    onLostSeat(old) {
+      // Another tab may have joined again since and stored a new token.
+      const other = store.get(key);
+      token = other === old ? '' : other;
+      if (!token) {
+        store.set(key, '');
+        say('This seat is no longer yours. Join again to play.');
+      }
+      return token;
+    },
+    onError: (e) => {
+      console.error(e);
+      showStrip(e.message);
+    },
+  });
+
+  const attempt = async (f: () => Promise<{ accepted: boolean; error?: string } | void>): Promise<boolean> => {
+    try {
+      const r = await f();
+      if (!r || r.accepted) return true;
+      say(r.error?.startsWith('stale') ? 'The table just changed. Have another look.' : (r.error ?? 'refused'));
+    } catch (e) {
+      say((e as Error).message);
+    }
+    return false;
+  };
+  const act = (action: string, args: Json = null) => attempt(() => client.act(action, args));
+  const handle: TableHandle = {
+    screen: config.screen,
+    act: (action, args = null, anyVersion = false) => attempt(() => client.act(action, args, anyVersion ? 0 : (view?.version ?? 0))),
+    now: () => client.now(),
+  };
+
+  // A blink on the way back from a locked screen is not worth a banner.
+  let linkTimer: ReturnType<typeof setTimeout> | undefined;
+  function showLink(s: LinkState): void {
+    clearTimeout(linkTimer);
+    if (s === 'open') showStrip('');
+    else linkTimer = setTimeout(() => showStrip('Connection lost. Reconnecting...'), 700);
+  }
+  function showStrip(text: string): void {
+    strip.textContent = text;
+    strip.hidden = !text;
+  }
+
+  function invite(): HTMLElement {
+    const first = config.joinUrls[0];
+    const box = el('div', { class: 'invite' });
+    const show = (url: string) => {
+      box.replaceChildren(
+        el('img', { src: `/qr.svg?text=${encodeURIComponent(url)}`, alt: `QR code for ${url}` }),
+        el('span', { class: 'url' }, url.replace(/^http:\/\//, '').replace(/\/$/, '')),
+      );
+      if (config.joinUrls.length > 1) {
+        const next = config.joinUrls[(config.joinUrls.indexOf(url) + 1) % config.joinUrls.length];
+        box.append(el('button', { class: 'quiet', onclick: () => show(next) }, 'Phone cannot open it? Try another address'));
+      }
+    };
+    if (first) show(first);
+    else box.append(el('span', { class: 'muted' }, 'This device has no network address. Connect it to the wifi and reload.'));
+    return box;
+  }
+
+  let menu: HTMLDialogElement | null = null;
+  function openMenu(): void {
+    menu?.remove();
+    const close = () => menu?.remove();
+    const items = el('div', { class: 'menu' });
+    const main = () => {
+      const seated = view?.seat !== null && view?.seat !== undefined;
+      items.replaceChildren(
+        el('h2', {}, config.title),
+        el('button', { class: 'quiet', onclick: () => page('Invite somebody', invite()) }, 'Invite somebody'),
+      );
+      if (seated) {
+        items.append(
+          el('button', { class: 'quiet', onclick: () => page('Move to another device', moveSeat()) }, 'Move my seat to another device'),
+        );
+      }
+      if (view && deserted(view) && (view.phase === 'playing' || !seated) && view.seats.length) {
+        items.append(el('button', { class: 'quiet', onclick: () => (close(), clearTable()) }, 'Clear the table'));
+      }
+      if (seated && view?.phase !== 'playing') {
+        items.append(el('button', { class: 'quiet', onclick: () => (close(), void leave()) }, 'Leave the table'));
+      }
+      if (!isTable) items.append(el('a', { class: 'button', href: `table${location.search}` }, 'Use this device as the table'));
+      else items.append(el('a', { class: 'button', href: `./${location.search}` }, 'Play on this device'));
+      if (document.fullscreenEnabled) {
+        items.append(el('button', { class: 'quiet', onclick: () => (close(), toggleFullscreen()) }, 'Full screen'));
+      }
+      items.append(el('button', { onclick: close }, 'Close'));
+    };
+    const page = (heading: string, body: HTMLElement) =>
+      items.replaceChildren(el('h2', {}, heading), body, el('button', { onclick: main }, 'Back'));
+    main();
+    menu = el('dialog', { onclose: close, onclick: (e: Event) => e.target === menu && close() }, items);
+    document.body.append(menu);
+    menu.showModal();
+  }
+
+  function moveSeat(): HTMLElement {
+    const url = `${config.joinUrls[0] ?? location.href}#seat=${token}`;
+    return el(
+      'div',
+      { class: 'invite' },
+      el('img', { src: `/qr.svg?text=${encodeURIComponent(url)}`, alt: 'QR code that opens your seat' }),
+      el('span', {}, 'Scan this with the other device. Anybody who scans it plays as you.'),
+    );
+  }
+
+  function toggleFullscreen(): void {
+    const p = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+    p.catch(() => say('Full screen is not available here.'));
+  }
+
+  async function leave(): Promise<void> {
+    if (await act(LEAVE_ACTION)) {
+      token = '';
+      client.forget();
+    }
+  }
+
+  function renderSeats(v: View, active: number[]): void {
+    seats.replaceChildren(
+      ...v.seats.map((s: SeatInfo) => {
+        const mine = s.seat === v.seat;
+        const note = s.left ? 'left' : s.open ? 'free' : !s.connected ? 'away' : mine ? 'you' : '';
+        const on = active.includes(s.seat);
+        const item = el(
+          'li',
+          { class: `seat${on ? ' active' : ''}${s.connected ? '' : ' away'}`, 'data-seat': s.seat },
+          el('span', { class: 'name' }, s.name),
+          note && el('span', { class: 'note' }, note),
+        );
+        if (!s.connected && !s.open && !s.left && v.seat !== null) {
+          item.append(el('button', { class: 'quiet', onclick: () => freeSeat(s, v) }, v.phase === 'playing' ? 'Replace' : 'Remove'));
+        }
+        return item;
+      }),
+    );
+  }
+
+  function freeSeat(s: SeatInfo, v: View): void {
+    const question =
+      v.phase === 'playing' ? `Let somebody else take over from ${s.name}? They will see what ${s.name} sees.` : `Remove ${s.name} from the table?`;
+    if (confirm(question)) void act(OPEN_ACTION, s.seat);
+  }
+
+  // Everybody else is gone, so this device may wipe the table.
+  function deserted(v: View): boolean {
+    return v.seats.every((s) => s.seat === v.seat || !s.connected);
+  }
+
+  function clearTable(): void {
+    if (confirm('Clear the table? The game and the seats of everybody who is away are gone.')) void act(CLEAR_ACTION);
+  }
+
+  function joinForm(label: string): HTMLElement {
+    const nameKey = `tapis.name.${who}`;
+    const input = el('input', { name: 'name', placeholder: 'Your name', maxlength: 40, autocomplete: 'nickname', 'aria-label': 'Your name' });
+    input.value = store.get(nameKey);
+    const button = el('button', {}, label);
+    const form = el(
+      'form',
+      {
+        class: 'lobby join',
+        onsubmit: (e: Event) => {
+          e.preventDefault();
+          const name = input.value.trim();
+          if (!name) {
+            input.focus();
+            return;
+          }
+          store.set(nameKey, name);
+          button.disabled = true;
+          const pending = store.get(`${key}.join`) || randomId();
+          store.set(`${key}.join`, pending);
+          void attempt(async () => {
+            await client.join(name, pending);
+            store.set(`${key}.join`, '');
+          }).finally(() => (button.disabled = false));
+        },
+      },
+      el('h1', {}, config.title),
+      input,
+      button,
+    );
+    return form;
+  }
+
+  // The lobby is rebuilt only when it changes kind, or typing a name would be
+  // interrupted by somebody else joining.
+  let lobbyKind = '';
+  function setLobby(kind: string, make: () => HTMLElement): void {
+    if (lobbyKind === kind) return;
+    lobbyKind = kind;
+    screen = null;
+    mounted = '';
+    stage.replaceChildren(make());
+  }
+
+  function render(v: View): void {
+    const present = v.seats.filter((s) => !s.left).length;
+    const active = v.phase === 'playing' ? (game.active?.(v) ?? []) : [];
+    const myTurn = v.seat !== null && active.includes(v.seat);
+    document.title = myTurn ? `Your turn - ${config.title}` : config.title;
+    renderSeats(v, active);
+    result.hidden = true;
+
+    if (v.phase === 'waiting') {
+      const status =
+        present < config.minSeats
+          ? `Waiting for ${config.minSeats - present} more player${config.minSeats - present === 1 ? '' : 's'}`
+          : `${present} of up to ${config.maxSeats} players are here`;
+      if (isTable) {
+        setLobby('table', () => el('div', { class: 'lobby' }, el('h1', {}, 'Scan to play'), invite(), el('p', { class: 'status muted' })));
+      } else if (v.seat === null) setLobby('join', () => joinForm('Join'));
+      else {
+        setLobby('wait', () =>
+          el(
+            'div',
+            { class: 'lobby' },
+            el('h1', {}, 'You are in'),
+            el('p', { class: 'status muted' }),
+            invite(),
+            el('button', { class: 'start', onclick: () => void act(START_ACTION) }),
+          ),
+        );
+        const start = stage.querySelector('.start') as HTMLButtonElement;
+        start.hidden = present < config.minSeats || config.minSeats === config.maxSeats;
+        start.textContent = `Start with ${present} players`;
+      }
+      const p = stage.querySelector('.status');
+      if (p) p.textContent = status;
+      return;
+    }
+
+    lobbyKind = '';
+    // The seed's commitment tells games apart even across a restart of the host.
+    const id = `${v.gameNumber} ${v.commitments.get('tapis.seed')}`;
+    if (!screen || mounted !== id) {
+      const root = el('div', { class: 'game' });
+      stage.replaceChildren(root);
+      screen = game.mount(root, handle);
+      mounted = id;
+    }
+    screen.update(v);
+
+    const free = v.seats.find((s) => s.open);
+    if (v.phase === 'playing') {
+      if (v.seat === null && !isTable && free) {
+        result.replaceChildren(
+          el('strong', {}, `${free.name}'s seat is free`),
+          el('button', { onclick: () => takeOver() }, 'Take it'),
+        );
+        result.hidden = false;
+      } else if (v.seat === null && deserted(v)) offerClear();
+      return;
+    }
+    result.replaceChildren(el('strong', {}, game.result?.(v) ?? defaultResult(v)));
+    if (!isTable) {
+      if (v.seat !== null) {
+        const enough = present >= config.minSeats;
+        result.append(el('button', { onclick: () => void act(START_ACTION), disabled: !enough }, enough ? 'Play again' : 'Waiting for players'));
+      } else if (present < config.maxSeats) result.append(el('button', { onclick: () => takeOver() }, 'Join the next game'));
+      else if (deserted(v)) return offerClear();
+    }
+    result.hidden = false;
+  }
+
+  function offerClear(): void {
+    result.replaceChildren(el('strong', {}, 'Nobody is here'), el('button', { onclick: clearTable }, 'Start afresh'));
+    result.hidden = false;
+  }
+
+  function takeOver(): void {
+    const box = el('dialog', { onclose: () => box.remove() });
+    const form = joinForm('Join');
+    form.addEventListener('submit', () => (form.querySelector('input') as HTMLInputElement).value.trim() && box.remove());
+    form.append(el('button', { type: 'button', class: 'quiet', onclick: () => box.remove() }, 'Cancel'));
+    box.append(form);
+    document.body.append(box);
+    box.showModal();
+  }
+}

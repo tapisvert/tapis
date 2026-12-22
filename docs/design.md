@@ -100,7 +100,15 @@ secrets. A reducer receives its own copy of the state, so mutating it is safe:
 a rejected action leaves the store exactly as it was.
 
 A table starts when its target seat count has joined, or earlier when a seated
-player sends `tapis.start` with at least `minSeats` present.
+player sends `tapis.start` with at least `minSeats` present. After a game the
+same action starts the next one with the same seats: `ctx.gameNumber` counts
+them, so a game can rotate who begins, and each has its own seed and record.
+Between games a player gives up a seat with `tapis.leave`. During a game a
+seat whose player has disconnected can be opened with `tapis.open`, and the
+next person to join takes it over, hand included; the old token works until
+somebody does. A newcomer can empty a table with `tapis.clear` once all its
+players have been gone for a minute. A `Join` whose reply got lost can be
+repeated with the same `request_id` without taking a second seat.
 
 ## Layers
 
@@ -144,14 +152,38 @@ game's files. Every rich client is a potential host and a seeder.
 
 A browser cannot speak raw gRPC: page scripts get no access to HTTP/2 framing
 or trailers, and a page cannot accept connections at all. So the tapis host
-has two front doors onto the same tables (only the first is built so far):
+has two front doors onto the same tables:
 
 - **gRPC**, `tapis.v1.Table` as specified above, for native clients, other
   hosts and scripts.
-- **A websocket gateway** carrying the same messages, the protobuf messages
-  of `tapis.proto` framed one per websocket message, for plain browsers. The
-  gateway is to call the same `Table` methods as the gRPC service, so the
-  two cannot drift apart.
+- **A websocket gateway** for plain browsers, carrying the messages of
+  `tapis.proto` one per websocket message in the protobuf JSON mapping.
+  `ClientFrame` and `HostFrame` in the same file wrap them. JSON because every
+  browser reads it without a library and the scenes inside are JSON anyway.
+  Both doors call the same `TableService`, so the two cannot drift apart.
+  The same HTTP port serves the page.
+
+### The browser client
+
+The engine brings a shell, `src/web/shell.ts`: joining, the seat token in
+`localStorage`, reconnecting, who sits where, starting and restarting, the QR
+code. A game brings one module exporting `mount(root, table)`, which draws the
+scenes and sends actions. The host serves both as plain ES modules with an
+import map, so there is no bundler, and a game can import its own rules in the
+page to know which moves to offer.
+
+`/t/<table>/` is a player's page and `/t/<table>/table` the screen in the
+middle that everybody sees.
+
+A LAN page is plain http, which costs some browser features: no
+`crypto.subtle` (the engine carries its own SHA-256 to check reveals), no wake
+lock and no service worker. The host answers only to addresses and local
+names, so a web page elsewhere cannot point its own domain at it and pass for
+the same origin. A phone whose screen locks loses its socket
+without a close event on either side. The host therefore pings every five
+seconds and shows a silent player as away, and the page probes the host when
+it becomes visible again and reconnects. Deadlines are shown on the host's
+clock, which every update carries, because a phone's own can be minutes off.
 
 A game's presentation, the web components that draw its scenes, also has to
 reach a phone without a web server per game. papan fetched game packages over

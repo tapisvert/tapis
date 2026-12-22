@@ -1,0 +1,71 @@
+// The shell's stylesheet. Games add their own rules and may use the custom
+// properties.
+export const STYLE = `
+:root {
+  --felt: #17452f; --felt-deep: #123524; --felt-line: #2b6446;
+  --card: #fbf6e9; --ink: #1d2420; --muted: #5d6a61;
+  --chalk: #f1efe4; --chalk-dim: #b9cbbf;
+  --gold: #f2c14e; --red: #d64545; --blue: #3b6fb5;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--felt-deep) radial-gradient(circle at 50% 35%, var(--felt), var(--felt-deep) 75%) fixed;
+  color: var(--chalk);
+  font: 17px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+button, .button {
+  font: inherit; font-weight: 600; color: var(--ink); background: var(--gold);
+  border: 0; border-radius: 12px; padding: 12px 20px; min-height: 48px; cursor: pointer;
+  text-decoration: none; display: inline-flex; align-items: center; justify-content: center;
+}
+button.quiet { background: transparent; color: var(--chalk); box-shadow: inset 0 0 0 1.5px var(--felt-line); }
+button:disabled { opacity: .45; cursor: default; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid var(--chalk); outline-offset: 2px; }
+input {
+  font: inherit; color: var(--ink); background: var(--card); border: 0; border-radius: 12px;
+  padding: 12px 16px; min-height: 48px; width: 100%;
+}
+h1, h2, p { margin: 0; }
+h1 { font-size: 1.5rem; } h2 { font-size: 1.2rem; }
+#app { height: 100%; height: 100dvh; display: flex; flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.index { max-width: 420px; margin: 12vh auto; padding: 0 20px; display: grid; gap: 16px; }
+
+.bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; flex: none; }
+.bar .title { font-weight: 700; margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar button { min-height: 44px; padding: 8px 14px; }
+.seats { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 8px; flex: none; margin: 0; list-style: none; }
+.seat { display: flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 99px; background: #0003; max-width: 100%; font-size: .95rem; }
+.seat .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seat.active { background: var(--gold); color: var(--ink); font-weight: 700; }
+.seat.away .name { opacity: .6; }
+.seat .note { font-size: .8rem; opacity: .8; font-weight: 400; white-space: nowrap; }
+.seat button { min-height: 32px; padding: 2px 10px; border-radius: 8px; font-size: .85rem; }
+.stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+.stage > .game { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+
+.stage { overflow: auto; }
+.lobby { margin: auto; width: 100%; max-width: 420px; padding: 20px; display: grid; gap: 14px; text-align: center; }
+.lobby .muted { color: var(--chalk-dim); }
+.invite { display: grid; gap: 10px; justify-items: center; }
+.invite img { width: min(62vmin, 380px); height: auto; border-radius: 16px; background: #fff; display: block; }
+.invite .url { font-weight: 600; overflow-wrap: anywhere; }
+.result { flex: none; padding: 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; background: #0004; }
+.result strong { font-size: 1.15rem; }
+.strip { flex: none; background: var(--red); color: #fff; padding: 6px 12px; text-align: center; font-weight: 600; }
+.toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 20;
+  background: var(--card); color: var(--ink); padding: 12px 18px; border-radius: 12px; box-shadow: 0 6px 24px #0008; max-width: calc(100vw - 32px); }
+dialog { border: 0; border-radius: 18px; background: var(--felt); color: var(--chalk); width: min(420px, calc(100vw - 32px)); padding: 20px; }
+dialog::backdrop { background: #000a; }
+dialog .menu { display: grid; gap: 12px; }
+
+.screen-table { font-size: 20px; }
+.screen-table .seat { font-size: 1.15rem; padding: 6px 16px; }
+@media (max-height: 420px) and (orientation: landscape) { .bar { padding: 2px 12px; } .seats { padding-bottom: 4px; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+`;

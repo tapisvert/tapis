@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict';
+import { connect, createServer, type Socket } from 'node:net';
+import { after, before, test } from 'node:test';
+import { type Browser, chromium, type Page } from 'playwright';
+import { Host, Table } from '../../src/index.ts';
+import { guess } from '../fixtures.ts';
+
+// Slower turns than the unit tests use: a browser needs time to act.
+const game: typeof guess = {
+  ...guess,
+  setup(ctx) {
+    const s = guess.setup(ctx);
+    ctx.setDeadline('turn', 60_000);
+    return s;
+  },
+  act(s, input, ctx) {
+    const next = guess.act(s, input, ctx);
+    if (next.winner === null) ctx.setDeadline('turn', 60_000);
+    return next;
+  },
+};
+
+let browser: Browser;
+before(async () => {
+  browser = await chromium.launch();
+});
+after(() => browser.close());
+
+const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
+
+async function setup(seats: number) {
+  const host = new Host();
+  const table = new Table(game, { id: 'guess', seats });
+  host.add(table, { title: 'Guess', module: new URL('./guess-web.ts', import.meta.url) });
+  const port = await host.listenWeb(0, '127.0.0.1');
+  const errors: string[] = [];
+  const phone = async (at = port): Promise<Page> => {
+    const page = await (await browser.newContext(PHONE)).newPage();
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`http://127.0.0.1:${at}/`);
+    return page;
+  };
+  const join = async (page: Page, name: string) => {
+    await page.fill('input[name=name]', name);
+    await page.tap('.join button');
+    await page.waitForSelector('.join', { state: 'detached' });
+  };
+  const close = async () => {
+    for (const c of browser.contexts()) await c.close();
+    await host.close();
+    assert.deepEqual(errors, []);
+  };
+  return { host, table, port, phone, join, close };
+}
+
+// Forwards TCP until told to go silent: no data, no close, which is what a
+// phone's socket looks like to the host after the screen locks.
+async function flakyProxy(to: number) {
+  const pairs: [Socket, Socket][] = [];
+  let silent = false;
+  const server = createServer((a) => {
+    const b = connect(to, '127.0.0.1');
+    pairs.push([a, b]);
+    for (const [x, y] of [[a, b], [b, a]]) {
+      x.on('data', (d) => silent || y.write(d));
+      x.on('close', () => silent || y.destroy());
+      x.on('error', () => {});
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    port: (server.address() as { port: number }).port,
+    silence: () => (silent = true),
+    restore: () => (silent = false),
+    cut: () => pairs.splice(0).forEach((p) => p.forEach((s) => s.destroy())),
+    close: () => {
+      for (const p of pairs) for (const s of p) s.destroy();
+      server.close();
+    },
+  };
+}
+
+const secret = (table: Table<any>) => table.store?.secrets.secret.value as number;
+
+test('three players join, start early, one wins, and they play again', async () => {
+  const t = await setup(3);
+  try {
+    const a = await t.phone();
+    const b = await t.phone();
+    await t.join(a, 'Ann');
+    assert.equal(await a.locator('.start').isVisible(), false, 'one player cannot start a two-player game');
+    await t.join(b, '<b>Bob</b>');
+    assert.equal(await a.locator('.seat .name').nth(1).textContent(), '<b>Bob</b>', 'a name is text, not markup');
+    await a.tap('.start');
+    await b.waitForSelector('.guess');
+    await a.waitForSelector('.guess');
+    assert.match(await a.title(), /^Your turn/);
+    assert.equal(await b.title(), 'Guess');
+    await b.fill('.guess input', '5');
+    await b.tap('.guess button');
+    assert.match((await b.locator('.toast').textContent()) ?? '', /not your turn/);
+    await a.fill('.guess input', String(secret(t.table)));
+    await a.tap('.guess button');
+    await b.waitForSelector('text=Ann wins');
+    await a.waitForSelector('text=You win!');
+    // Bob leaves, Cat takes a place, and the seats close up.
+    await b.tap('text=Menu');
+    await b.tap('text=Leave the table');
+    await b.waitForSelector('text=Join the next game');
+    await a.waitForSelector('text=Waiting for players');
+    const c = await t.phone();
+    await c.tap('text=Join the next game');
+    await t.join(c, 'Cat');
+    await a.tap('text=Play again');
+    await c.waitForSelector('.log:empty', { state: 'attached' });
+    assert.equal(t.table.record(), null);
+    assert.deepEqual(t.table.seats().map((s) => s.name), ['Ann', 'Cat']);
+    assert.equal(await c.locator('.seat .note').last().textContent(), 'you');
+  } finally {
+    await t.close();
+  }
+});
+
+test('a phone that goes silent shows as away and comes back to its seat', async () => {
+  const t = await setup(2);
+  const proxy = await flakyProxy(t.port);
+  try {
+    const a = await t.phone(proxy.port);
+    const b = await t.phone();
+    await t.join(a, 'Ann');
+    await t.join(b, 'Bob');
+    await a.waitForSelector('.guess');
+    proxy.silence();
+    await b.waitForSelector('.seat.away', { timeout: 15_000 });
+    await a.waitForSelector('text=Connection lost', { timeout: 15_000 });
+    proxy.restore();
+    await a.waitForSelector('text=Connection lost', { state: 'hidden', timeout: 15_000 });
+    await b.waitForSelector('.seat.away', { state: 'detached', timeout: 15_000 });
+    await a.fill('.guess input', '0');
+    await a.tap('.guess button');
+    await b.waitForSelector('.log li');
+  } finally {
+    proxy.close();
+    await t.close();
+  }
+});
+
+test('a reload keeps the seat, a moved seat works elsewhere, and a lost one can be taken over', async () => {
+  const t = await setup(2);
+  try {
+    const a = await t.phone();
+    const b = await t.phone();
+    await t.join(a, 'Ann');
+    await t.join(b, 'Bob');
+    await a.waitForSelector('.guess');
+    await a.reload();
+    await a.waitForSelector('.guess');
+    await a.tap('text=Menu');
+    await a.tap('text=Move my seat');
+    const src = (await a.locator('dialog img').getAttribute('src')) as string;
+    const link = new URL(src, 'http://x').searchParams.get('text') as string;
+    await a.context().close();
+    const a2 = await (await browser.newContext(PHONE)).newPage();
+    await a2.goto(link);
+    await a2.waitForSelector('.guess');
+    assert.ok(!a2.url().includes('seat='), 'the token does not stay in the address bar');
+    await a2.context().close();
+
+    b.on('dialog', (d) => void d.accept());
+    await b.tap('text=Replace');
+    const c = await t.phone();
+    await c.tap('text=Take it');
+    await t.join(c, 'Cat');
+    await c.waitForSelector('.guess');
+    await c.fill('.guess input', '0');
+    await c.tap('.guess button');
+    await b.waitForSelector('.log li');
+    assert.deepEqual(t.table.seats().map((s) => s.name), ['Cat', 'Bob']);
+    // Ann's phone turns up again: her token is dead, so she watches.
+    const a3 = await (await browser.newContext(PHONE)).newPage();
+    await a3.goto(link);
+    await a3.waitForSelector('.log li');
+    assert.equal(await a3.locator('.guess').isVisible(), false);
+  } finally {
+    await t.close();
+  }
+});
+
+test('tapping Join twice takes one seat', async () => {
+  const t = await setup(2);
+  try {
+    const a = await t.phone();
+    await a.fill('input[name=name]', 'Ann');
+    await a.evaluate(() => {
+      const form = document.querySelector('form') as HTMLFormElement;
+      for (let i = 0; i < 3; i++) form.requestSubmit();
+    });
+    await a.waitForSelector('text=You are in');
+    assert.deepEqual(t.table.seats().map((s) => s.name), ['Ann']);
+  } finally {
+    await t.close();
+  }
+});
+
+test('a tab with a dead seat takes up the seat its neighbour joined since', async () => {
+  const t = await setup(3);
+  const proxy = await flakyProxy(t.port);
+  try {
+    const a = await t.phone(proxy.port);
+    await t.join(a, 'Ann');
+    const b = await a.context().newPage();
+    await b.goto(a.url());
+    await b.waitForSelector('text=You are in');
+    await a.tap('text=Menu');
+    await a.tap('text=Leave the table');
+    await b.waitForSelector('.join');
+    await t.join(a, 'Ann again');
+    const stored = () => a.evaluate(() => localStorage.getItem('tapis.guess.'));
+    const token = await stored();
+    proxy.cut();
+    await b.waitForSelector('text=You are in');
+    assert.equal(await stored(), token);
+    assert.equal(t.table.seats().length, 1);
+  } finally {
+    proxy.close();
+    await t.close();
+  }
+});
+
+test('a newcomer can clear a table whose players went home', async () => {
+  const t = await setup(2);
+  try {
+    const [a, b] = [await t.phone(), await t.phone()];
+    await t.join(a, 'Ann');
+    await t.join(b, 'Bob');
+    await b.waitForSelector('.guess');
+    await a.context().close();
+    await b.context().close();
+    const c = await t.phone();
+    c.on('dialog', (d) => void d.accept());
+    await c.tap('text=Start afresh');
+    assert.match((await c.locator('.toast').textContent()) ?? '', /a moment ago/);
+    // Let the minute pass without sitting through it.
+    const now = Date.now;
+    Date.now = () => now() + 61_000;
+    try {
+      await c.tap('text=Start afresh');
+      await c.waitForSelector('.join');
+    } finally {
+      Date.now = now;
+    }
+    await t.join(c, 'Cat');
+    await c.waitForSelector('text=You are in');
+    assert.deepEqual(t.table.seats().map((s) => s.name), ['Cat']);
+  } finally {
+    await t.close();
+  }
+});

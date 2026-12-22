@@ -10,6 +10,7 @@ export interface Outcome {
 // the store, so a game replays exactly from its seed and its event log.
 export interface Context {
   readonly seats: number;
+  readonly gameNumber: number; // 1 for the first game at this table, then counting up; use it to rotate who starts
   readonly now: number;      // ms, the time of the event being reduced
   readonly rng: Rng;
   setDeadline(id: string, inMs: number): void;

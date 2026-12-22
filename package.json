@@ -8,23 +8,38 @@
   "types": "dist/src/index.d.ts",
   "exports": {
     ".": "./dist/src/index.js",
+    "./web": "./dist/src/web/index.js",
     "./proto/tapis.proto": "./proto/tapis.proto"
   },
-  "files": ["dist/src", "proto", "src"],
-  "engines": { "node": ">=22.18" },
+  "files": [
+    "dist/src",
+    "proto",
+    "src"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "build": "tsc -p .",
     "check": "tsc -p . --noEmit",
     "test": "node --test test/*.test.ts",
+    "test:browser": "node --test test/browser/*.test.ts",
     "prepare": "tsc -p ."
   },
-  "repository": { "type": "git", "url": "git+https://github.com/tapisvert/tapis.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tapisvert/tapis.git"
+  },
   "dependencies": {
     "@grpc/grpc-js": "^1.12.0",
-    "@grpc/proto-loader": "^0.7.13"
+    "@grpc/proto-loader": "^0.7.13",
+    "qrcode-generator": "^2.0.4",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.2",
+    "playwright": "^1.66.1",
     "typescript": "^5.8.0"
   }
 }

@@ -1,59 +1,11 @@
 import * as grpc from '@grpc/grpc-js';
-import { verifyReveal } from './commit.ts';
-import { applyPatch } from './diff.ts';
 import type { Json } from './json.ts';
 import { loadTapis } from './proto.ts';
-import type { ActResult, Phase, Scene, SeatInfo, Update } from './table.ts';
+import type { ActResult, Phase } from './table.ts';
+import { type View, ViewTracker } from './view.ts';
 import { phaseFromWire, updateFromWire } from './wire.ts';
 
 type Any = Record<string, any>;
-
-export interface View {
-  version: number;
-  phase: Phase;
-  global: Json;
-  local: Json;
-  seats: SeatInfo[];
-  deadlines: { id: string; at: number }[];
-  outcome: Update['outcome'];
-  commitments: Map<string, string>;
-  revealed: Map<string, Json>;
-}
-
-// Folds a stream of Updates into the current view, checking every reveal
-// against the commitment received for it. Usable by any client, native or not.
-export class ViewTracker {
-  view: View = {
-    version: 0,
-    phase: 'waiting',
-    global: null,
-    local: null,
-    seats: [],
-    deadlines: [],
-    outcome: null,
-    commitments: new Map(),
-    revealed: new Map(),
-  };
-
-  apply(u: Update): View {
-    const v = this.view;
-    const fold = (prev: Json, s: Scene | undefined) => (!s ? prev : 'snapshot' in s ? s.snapshot : applyPatch(prev, s.patch));
-    v.global = fold(v.global, u.global);
-    v.local = fold(v.local, u.local);
-    v.version = u.version;
-    v.phase = u.phase;
-    v.seats = u.seats;
-    v.deadlines = u.deadlines;
-    v.outcome = u.outcome;
-    for (const c of u.commitments) v.commitments.set(c.id, c.hash);
-    for (const r of u.reveals) {
-      const hash = v.commitments.get(r.id);
-      if (!hash || !verifyReveal(hash, r.salt, r.value)) throw new Error(`reveal ${r.id} does not match its commitment`);
-      v.revealed.set(r.id, r.value);
-    }
-    return v;
-  }
-}
 
 function promisify<T>(fn: (cb: (err: grpc.ServiceError | null, res: T) => void) => void): Promise<T> {
   return new Promise((resolve, reject) => fn((err, res) => (err ? reject(err) : resolve(res))));
@@ -94,13 +46,16 @@ export class TapisClient {
     return { accepted: r.accepted, error: r.error || undefined, version: r.version };
   }
 
-  // Calls onView for every update until the returned function is called.
+  // Calls onView for every update until the returned function is called. The
+  // seat number can change between games when an earlier player leaves.
   watch(onView: (v: View) => void, onError?: (e: Error) => void, spectator = false): () => void {
     const tracker = new ViewTracker();
     const call = this.#stub.Watch({ table_id: this.tableId, seat_token: spectator ? '' : this.token });
     call.on('data', (w: Any) => {
       try {
-        onView(tracker.apply(updateFromWire(w as any)));
+        const view = tracker.apply(updateFromWire(w as any));
+        if (!spectator && view.seat !== null) this.seat = view.seat;
+        onView(view);
       } catch (e) {
         onError?.(e as Error);
         call.cancel();
