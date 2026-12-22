@@ -472,9 +472,15 @@ export class Table<S = Json> {
       }
     }
     for (const [id, s] of [...Object.entries(store.secrets), ...Object.entries(store.parting)]) {
-      // Without its commitment an opened secret proves nothing.
-      if (!w.commitments.has(id)) continue;
       if ((s.revealed || (seat !== null && s.shown.includes(seat))) && !w.reveals.has(id)) {
+        if (!w.commitments.has(id)) {
+          // Dropped before this watcher came: without the commitment, seen
+          // earlier, it proves nothing. One made and dropped in the same step
+          // brings its commitment along.
+          if (s.born !== store.version) continue;
+          w.commitments.add(id);
+          u.commitments.push({ id, hash: s.hash });
+        }
         w.reveals.add(id);
         u.reveals.push({ id, salt: s.salt, value: s.value });
       }

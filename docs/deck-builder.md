@@ -3,9 +3,10 @@
 A work-up for the last rung of the ladder in [design.md](design.md): one to five
 people against the game, each with a hand and a deck on their own phone, and a
 tablet in the middle with everything that is common. It lists what such a game
-asks of the engine, what answers it, and what is still missing. Every piece
-marked done is used by [lamplight](https://github.com/tapisvert/lamplight), a
-small game made up for the purpose, and covered by its tests or by the
+asks of the engine, what answers it, and what is still missing. The
+pieces marked done are used by
+[lamplight](https://github.com/tapisvert/lamplight), a small game made up for
+the purpose, except for the pictures, and are covered by its tests or by the
 engine's.
 
 ## Done
@@ -47,8 +48,8 @@ list of winners says who reached theirs.
 
 **A long evening.** A game of two hours must survive the computer. The host
 writes the table to a file after every change, and goes on with it when it is
-started again. Deadlines have as long left as they had, and the phones come
-back by themselves with the seat tokens they hold.
+started again. The time the host was down does not count against any deadline,
+and the phones come back by themselves with the seat tokens they hold.
 
 **Pictures.** The host serves images, fonts and sounds from the folder of the
 game's page module, so a game with pictures on its cards needs nothing else.

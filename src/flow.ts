@@ -122,6 +122,13 @@ export function giveUp(flow: Flow, which: (q: Question) => boolean = () => true)
   for (const q of flow.questions.filter((x) => x.then === null && which(x))) answer(flow, q.seat, q.id, q.fallback);
 }
 
+// Forget everything that was still to happen, for when the game is over.
+export function clear(flow: Flow): void {
+  flow.stack = [];
+  flow.questions = [];
+  flow.answered = {};
+}
+
 // Is somebody holding things up?
 export function blocked(flow: Flow): boolean {
   return flow.questions.some((q) => q.then === null);

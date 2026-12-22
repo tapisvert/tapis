@@ -29,14 +29,18 @@ export async function serveGame<S>(game: Game<S>, o: ServeOptions): Promise<{ ho
   const print = o.print ?? console.log;
   const bind = o.bind ?? '0.0.0.0';
   const host = new Host();
-  const keeper = o.save ? keep(o.save, o.settings ?? null) : null;
-  let open: Table<S> | null = null; // not yet while it is being restored
-  const onChange = () => open && keeper?.(open);
+  let keeper: Keeper | null = null;
+  const onChange = () => keeper?.changed();
   const table: Table<S> = o.resume ? Table.restore(game, o.resume, { onChange }) : new Table(game, { id: o.id, seats: o.seats, onChange });
-  open = table;
   host.add(table, o.web);
   const webPort = await host.listenWeb(o.webPort ?? 8080, bind, o.hostNames);
   const port = await host.listen(`${bind.includes(':') ? `[${bind}]` : bind}:${o.port ?? 7474}`);
+  // Only now is it certain that no other host has this port, and with it the file.
+  if (o.save) {
+    keeper = keep(o.save, table, o.settings ?? null);
+    process.on('exit', keeper.flush);
+    if (o.resume) keeper.changed();
+  }
   const lan = bind === '0.0.0.0' || bind === '::' ? lanAddresses() : [bind];
   const page = (a: string) => `http://${a}:${webPort}/`;
   print(`${o.web.title} is open.`);
@@ -58,33 +62,44 @@ interface SaveFile {
   settings: Json;
 }
 
-// Writes the table a moment after each change, whole or not at all.
-function keep(file: string, settings: Json): (t: Table<any>) => void {
+interface Keeper {
+  changed(): void;
+  flush(): void;
+}
+
+// Writes the table a moment after each change and when the process stops,
+// whole or not at all.
+function keep(file: string, table: Table<any>, settings: Json): Keeper {
   let due: ReturnType<typeof setTimeout> | null = null;
-  return (t) => {
-    if (due) return;
-    due = setTimeout(() => {
-      due = null;
-      try {
-        if (t.phase !== 'playing') {
-          rmSync(file, { force: true });
-          return;
-        }
-        const content: SaveFile = { table: t.save(), settings };
-        writeFileSync(`${file}.new`, JSON.stringify(content), { mode: 0o600 });
-        renameSync(`${file}.new`, file);
-      } catch (e) {
-        console.error(`could not save the table: ${(e as Error).message}`);
+  const flush = () => {
+    if (due) clearTimeout(due);
+    due = null;
+    try {
+      if (table.phase !== 'playing') {
+        rmSync(file, { force: true });
+        return;
       }
-    }, 200);
-    due.unref();
+      const content: SaveFile = { table: table.save(), settings };
+      writeFileSync(`${file}.new`, JSON.stringify(content), { mode: 0o600 });
+      renameSync(`${file}.new`, file);
+    } catch (e) {
+      console.error(`could not save the table: ${(e as Error).message}`);
+    }
   };
+  return { flush, changed: () => void (due ??= setTimeout(flush, 100)) };
 }
 
 function saved(file: string): SaveFile | null {
+  let text: string;
   try {
-    return JSON.parse(readFileSync(file, 'utf8')) as SaveFile;
+    text = readFileSync(file, 'utf8');
   } catch {
+    return null; // nothing was interrupted
+  }
+  try {
+    return JSON.parse(text) as SaveFile;
+  } catch {
+    console.log(`Cannot read the interrupted game in ${file}, so this is a new one.`);
     return null;
   }
 }
@@ -150,17 +165,27 @@ export async function hostMain<S>(
     // A game that was going on when the host stopped goes on, with the settings
     // it was started with.
     const dir = process.env.TAPIS_HOME ?? join(homedir(), '.tapis');
-    const file = join(dir, `${o.id}.json`);
+    // One file per port: that is what tells hosts on one machine apart, and what
+    // the players' browsers come back to.
+    const file = join(dir, `${o.id}-${port('web-port')}.json`);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const old = v.new ? null : saved(file);
     const own = Object.fromEntries(Object.keys(o.extra ?? {}).map((k) => [k, v[k]]));
-    const settings = { ...own, ...(old?.settings as object | undefined) };
-    const rules = typeof game === 'function' ? game({ ...v, ...settings }) : game;
-    let resume = old?.table;
-    if (resume && resume.gameVersion !== rules.version) {
-      console.log(`Not going on with the interrupted game: it was played with version ${resume.gameVersion} of the rules.`);
-      resume = undefined;
+    const make = (settings: object) => (typeof game === 'function' ? game({ ...v, ...settings }) : game);
+    let settings: object = own;
+    let rules = make(own);
+    let resume: SavedTable | undefined;
+    if (old) {
+      try {
+        const as = make(old.settings as object);
+        if (old.table.gameVersion !== as.version) throw new Error(`it was played with version ${old.table.gameVersion} of the rules`);
+        [rules, settings, resume] = [as, old.settings as object, old.table];
+      } catch (e) {
+        console.log(`Not going on with the interrupted game: ${(e as Error).message}.`);
+      }
     }
+    // Let the exit handler save the last moves.
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => process.exit(0));
     const served = await serveGame(rules, {
       id: o.id,
       web: o.web,

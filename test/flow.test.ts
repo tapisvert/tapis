@@ -140,7 +140,19 @@ test('a card opened and dropped in one step is still opened to everybody', () =>
     minSeats: 1,
     maxSeats: 1,
     setup: (ctx) => ({ hand: ctx.hide(['ant', 'bee']) }),
-    act(s, _i, ctx) {
+    act(s, i, ctx) {
+      if (i.action === 'flash') {
+        const [fly] = ctx.hide(['fly']);
+        ctx.reveal(fly);
+        ctx.forget(fly);
+        return s;
+      }
+      if (i.action === 'peek') {
+        const [gnu] = ctx.hide(['gnu']);
+        ctx.show(gnu, 0);
+        s.hand = ctx.shuffle([gnu]);
+        return s;
+      }
       const id = s.hand.shift() as string;
       ctx.reveal(id);
       ctx.forget(id);
@@ -158,7 +170,14 @@ test('a card opened and dropped in one step is still opened to everybody', () =>
   assert.equal(v.view.revealed.get(first), 'ant', 'and its value was checked against the commitment');
   assert.deepEqual(Object.keys(table.store?.secrets ?? {}).length, 2);
   table.act(token, 'play', null);
-  assert.deepEqual(Object.keys(table.store?.parting ?? {}).length, 1);
+  // Made, opened and dropped in one step: the commitment comes along.
+  assert.equal(table.act(token, 'flash', null).accepted, true);
+  assert.equal([...v.view.revealed.values()].at(-1), 'fly');
+  // Shown and shuffled away in one step: the player still saw it.
+  const mine = new ViewTracker();
+  table.watch(token, (u) => void mine.apply(u));
+  table.act(token, 'peek', null);
+  assert.equal([...mine.view.revealed.values()].at(-1), 'gnu');
   // Somebody who comes later never had the commitment, and is told nothing.
   const late = new ViewTracker();
   table.watch('', (u) => void late.apply(u));
