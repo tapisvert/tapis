@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { connect } from 'node:net';
+import type { NetworkInterfaceInfo } from 'node:os';
 import { after, before, test } from 'node:test';
 import WebSocket from 'ws';
 import { Host, Table, TapisClient } from '../src/index.ts';
+import { rankAddresses } from '../src/gateway.ts';
 import { guess } from './fixtures.ts';
 
 type Any = Record<string, any>;
@@ -91,6 +93,21 @@ test('serves the page, the engine and the game module, and nothing else', async 
     const r = await get(bad);
     assert.ok(r.status === 404 || r.status === 400, `${bad} gave ${r.status}`);
   }
+});
+
+test('the address to print: a real one first, tunnels last, a self-assigned one only for want of any other', () => {
+  const at = (address: string, o: object = {}) => [{ address, netmask: '255.255.255.0', mac: '02:00:00:00:00:01', family: 'IPv4', internal: false, cidr: null, ...o }] as NetworkInterfaceInfo[];
+  const all = {
+    'Ethernet 3': at('169.254.83.107', { netmask: '255.255.0.0' }),
+    'VPN': at('10.60.0.7', { netmask: '255.255.255.255' }),
+    'utun4': at('10.61.0.7', { mac: '00:00:00:00:00:00' }),
+    'Ethernet 2': at('192.168.56.1'),
+    'Wi-Fi': at('10.12.1.99'),
+    'lo': at('127.0.0.1', { internal: true }),
+  };
+  assert.deepEqual(rankAddresses(all, '10.12.1.99'), ['10.12.1.99', '192.168.56.1', '10.60.0.7', '10.61.0.7']);
+  assert.equal(rankAddresses(all, '10.60.0.7')[0], '192.168.56.1', 'not the tunnel, even with the default route');
+  assert.deepEqual(rankAddresses({ e: all['Ethernet 3'] }, ''), ['169.254.83.107']);
 });
 
 test('a page from another origin cannot open the websocket', async () => {

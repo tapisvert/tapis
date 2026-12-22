@@ -131,7 +131,11 @@ them, so a game can rotate who begins, and each has its own seed and record.
 Between games a player gives up a seat with `tapis.leave`. During a game a
 seat whose player has disconnected can be opened with `tapis.open`, and the
 next person to join takes it over, hand included; the old token works until
-somebody does. A newcomer can empty a table with `tapis.clear` once all its
+somebody does. A player whose device has lost the token claims the seat instead
+(`claim_seat` in `Join`). It has to be empty. Alone at the table they get it at
+once; otherwise one of the others answers with `tapis.admit`, because whoever
+sits there sees that hand. Until the yes the new token only watches, and after
+it the old one is void. A newcomer can empty a table with `tapis.clear` once all its
 players have been gone for a minute. A `Join` whose reply got lost can be
 repeated with the same `request_id` without taking a second seat.
 
@@ -196,6 +200,14 @@ code. A game brings one module exporting `mount(root, table)`, which draws the
 scenes and sends actions. The host serves both as plain ES modules with an
 import map, so there is no bundler, and a game can import its own rules in the
 page to know which moves to offer.
+
+Storage belongs to an address, so when the host's address changes under a game,
+after a VPN comes up or the wifi changes, a page opened at the new one knows
+nothing. The host prints the new address. A page that is still open links to the
+host's other addresses and hands its token over after the `#`; anybody else
+claims their seat. Of the machine's own addresses the host prints a real one
+first, tunnels and container bridges after those, and a self-assigned 169.254
+address only when there is no other.
 
 `/t/<table>/` is a player's page and `/t/<table>/table` the screen in the
 middle that everybody sees.

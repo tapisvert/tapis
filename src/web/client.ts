@@ -39,6 +39,7 @@ export class WebClient {
   #o: WebClientOptions;
   #ws: WebSocket | null = null;
   #token: string;
+  #unsaved = false; // a claimed seat's token, until the seat is ours
   #nextId = 1;
   #pending = new Map<number, { resolve(v: Any): void; reject(e: Error): void }>();
   #onUpdate: ((u: Any) => void) | null = null;
@@ -84,6 +85,16 @@ export class WebClient {
     this.#watch();
   }
 
+  // Ask for a seat back whose token is lost. True when somebody at the table
+  // has to say yes first; the seat then arrives with a later view.
+  async claim(seat: number): Promise<boolean> {
+    const r = await this.#call({ join: { table_id: this.#o.tableId, claim_seat: seat } });
+    this.#token = r.join.seat_token;
+    this.#unsaved = true;
+    this.#watch();
+    return r.join.waiting;
+  }
+
   async act(action: string, args: Json = null, expectedVersion = 0): Promise<ActResult> {
     const r = await this.#call({
       act: {
@@ -109,6 +120,7 @@ export class WebClient {
   }
 
   #setToken(token: string): void {
+    this.#unsaved = false;
     this.#token = token;
     this.#o.onToken?.(token);
   }
@@ -207,6 +219,7 @@ export class WebClient {
     this.#onUpdate = (u) => {
       const view = tracker.apply(updateFromWire(u as never));
       this.#clockOffset = view.now - Date.now();
+      if (this.#unsaved && view.seat !== null) this.#setToken(this.#token);
       this.#o.onView(view);
     };
     ws.send(JSON.stringify({ id, watch: { table_id: this.#o.tableId, seat_token: this.#token } }));

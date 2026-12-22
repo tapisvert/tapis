@@ -1,4 +1,4 @@
-export { CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from './actions.ts';
+export { ADMIT_ACTION, CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from './actions.ts';
 export { TapisClient } from './client.ts';
 export { commitmentHash, verifyReveal } from './commit.ts';
 export { applyPatch, diff, type PatchOp } from './diff.ts';

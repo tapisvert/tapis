@@ -26,11 +26,12 @@ service Table {
   // engine: tapis.start (start the first or the next game with whoever is
   // seated), tapis.leave (give up the caller's seat, not during a game),
   // tapis.open (args: a seat number; let somebody take over the seat of a
-  // player who has disconnected, or drop it between games) and tapis.clear
-  // (empty a table whose other players are all gone; the only one that works
-  // without a seat token).
-  // The engine runs the game's reducer; the
-  // result reaches every watcher as an Update.
+  // player who has disconnected, or drop it between games), tapis.admit (args:
+  // {"seat": n, "yes": true or false}; answer somebody who claims that seat)
+  // and tapis.clear (empty a table whose other players are all gone; the only
+  // one that works without a seat token).
+  // The engine runs the game's reducer; the result reaches every watcher as an
+  // Update.
   rpc Act(ActRequest) returns (ActReply);
 }
 
@@ -44,6 +45,8 @@ message SeatInfo {
   bool connected = 3;
   bool open = 4;        // its player is gone; anyone may join it mid-game
   bool left = 5;        // walked away after the game; dropped at the next start
+  bool asked = 6;       // somebody says it is theirs and waits for a yes
+  bool moved = 7;       // its player took it back that way during this game
 }
 
 message TableInfo {
@@ -71,11 +74,18 @@ message JoinRequest {
   // with the same id returns the same seat. Optional, and as secret as the
   // seat token until the reply is in.
   string request_id = 4;
+  // Set to take back a seat whose token is lost. It has to be empty, and the
+  // other fields are ignored. See JoinReply.waiting.
+  optional int32 claim_seat = 5;
 }
 
 message JoinReply {
   int32 seat = 1;
   string seat_token = 2;
+  // The others have to say yes first (tapis.admit). Watch with the token: the
+  // Update that names a seat is the yes, SeatInfo.asked going false without
+  // one is a no, and the token is void then.
+  bool waiting = 3;
 }
 
 message WatchRequest {
