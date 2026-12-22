@@ -41,7 +41,8 @@ export async function serveGame<S>(game: Game<S>, o: ServeOptions): Promise<{ ho
     process.on('exit', keeper.flush);
     if (o.resume) keeper.changed();
   }
-  const lan = bind === '0.0.0.0' || bind === '::' ? lanAddresses() : [bind];
+  const everywhere = bind === '0.0.0.0' || bind === '::';
+  const lan = everywhere ? await lanAddresses() : [bind];
   const page = (a: string) => `http://${a}:${webPort}/`;
   print(`${o.web.title} is open.`);
   if (lan.length) {
@@ -49,12 +50,24 @@ export async function serveGame<S>(game: Game<S>, o: ServeOptions): Promise<{ ho
     print(terminalQr(page(lan[0])));
     print(`  ${page(lan[0])}`);
     if (lan.length > 1) print(`\nIf that one does not open, try ${lan.slice(1).map(page).join(' or ')}`);
+    if (everywhere) watchAddress(lan[0], (a) => print(`\nThis computer has a new address. Players open ${page(a)} and take their seats there.\n\n${terminalQr(page(a))}`));
     print(`\nFor a screen everybody can see, open ${page(lan[0])}t/${encodeURIComponent(o.id)}/table`);
   } else {
     print(`\nNo network found, so only this machine can play: ${page('localhost')}`);
   }
   print(`\ngRPC clients: port ${port}, table "${o.id}". Stop with Ctrl-C.`);
   return { host, table, port, webPort };
+}
+
+// Says when the first address is gone, which happens when a VPN comes up or the
+// wifi changes. The players' pages are tied to the old one.
+function watchAddress(first: string, tell: (address: string) => void): void {
+  setInterval(async () => {
+    const now = await lanAddresses();
+    if (!now.length || now.includes(first)) return;
+    first = now[0];
+    tell(first);
+  }, 5000).unref();
 }
 
 interface SaveFile {

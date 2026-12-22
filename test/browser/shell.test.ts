@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { connect, createServer, type Socket } from 'node:net';
 import { after, before, test } from 'node:test';
 import { type Browser, chromium, type Page } from 'playwright';
-import { Host, Table } from '../../src/index.ts';
+import { Host, lanAddresses, Table } from '../../src/index.ts';
 import { guess } from '../fixtures.ts';
 
 // Slower turns than the unit tests use: a browser needs time to act.
@@ -183,6 +183,74 @@ test('a reload keeps the seat, a moved seat works elsewhere, and a lost one can 
     assert.equal(await a3.locator('.guess').isVisible(), false);
   } finally {
     await t.close();
+  }
+});
+
+test('the host is at another address now: the page offers it, and a page that knows nothing takes its seat back', async () => {
+  const t = await setup(2);
+  const proxy = await flakyProxy(t.port);
+  try {
+    const a = await t.phone(proxy.port);
+    const b = await t.phone();
+    await t.join(a, 'Ann');
+    await t.join(b, 'Bob');
+    await a.waitForSelector('.guess');
+    // Same browser, other address: nothing is stored for it, so it is a stranger.
+    const a2 = await a.context().newPage();
+    await a2.goto(`http://localhost:${t.port}/`);
+    await a2.waitForSelector('text=You are watching');
+    proxy.close();
+    await a2.tap('text=I am Ann');
+    await a2.waitForSelector('text=let you in as Ann');
+    assert.equal(await a2.locator('.guess').isVisible(), false);
+    await b.tap('text=No >> nth=-1');
+    await a2.waitForSelector('text=/Not this time/');
+    await a2.tap('text=I am Ann');
+    await b.waitForSelector('text=Somebody says they are Ann');
+    await b.tap('text=Let them in');
+    await a2.waitForSelector('.guess');
+    await b.waitForSelector('text=Ann is back, on another device');
+    await a2.fill('.guess input', '0');
+    await a2.tap('.guess button');
+    await b.waitForSelector('.log li');
+    await a2.reload();
+    await a2.waitForSelector('.guess');
+    // Everybody is gone and has forgotten: no need to ask anybody.
+    await a2.context().close();
+    await b.context().close();
+    const c = await t.phone();
+    await c.tap('text=I am Bob');
+    await c.waitForSelector('text=Welcome back, Bob');
+  } finally {
+    proxy.close();
+    await t.close();
+  }
+});
+
+test('a page that lost the host links to its other addresses and brings the seat along', async () => {
+  const host = new Host();
+  const table = new Table(game, { id: 'guess', seats: 2 });
+  host.add(table, { title: 'Guess', module: new URL('./guess-web.ts', import.meta.url) });
+  const port = await host.listenWeb(0, '0.0.0.0');
+  const lan = await lanAddresses();
+  const page = await (await browser.newContext(PHONE)).newPage();
+  try {
+    if (!lan.length) return;
+    const proxy = await flakyProxy(port);
+    await page.goto(`http://127.0.0.1:${proxy.port}/`);
+    await page.fill('input[name=name]', 'Ann');
+    await page.tap('.join button');
+    await page.waitForSelector('text=You are in');
+    proxy.close();
+    const link = page.locator('.strip a').first();
+    await link.waitFor({ timeout: 10_000 });
+    assert.ok(((await link.getAttribute('href')) as string).startsWith(`http://${lan[0]}:${port}/t/guess/#seat=`));
+    await link.tap();
+    await page.waitForSelector('text=You are in');
+    assert.deepEqual(table.seats().map((s) => [s.name, s.connected]), [['Ann', true]]);
+  } finally {
+    await page.context().close();
+    await host.close();
   }
 });
 

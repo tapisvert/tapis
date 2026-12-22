@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from './actions.ts';
+import { ADMIT_ACTION, CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from './actions.ts';
 import { type PatchOp, diff } from './diff.ts';
 import { type Game, GameError, type Outcome } from './game.ts';
 import type { Json } from './json.ts';
@@ -14,11 +14,14 @@ export interface SeatInfo {
   connected: boolean;
   open: boolean; // its player is gone; anyone may join it mid-game
   left: boolean; // walked away after the game; dropped when the next one starts
+  asked: boolean; // somebody says this seat is theirs and waits for a yes
+  moved: boolean; // its player came back that way, on another device or address
 }
 
 export interface Update {
   gameNumber: number; // 0 before the first game; a new number means the scenes start over
   seat: number | null; // the watcher's own seat, null for a spectator
+  claim: number | null; // the seat it has asked for, until that is answered
   now: number; // host clock, so a client can show deadlines without trusting its own
   version: number;
   phase: Phase;
@@ -72,10 +75,18 @@ interface Seat {
   requestId: string;  // the join call that made it
   open: boolean;
   left: boolean;
+  moved: boolean;
+  claim: Claim | null;
+}
+
+interface Claim {
+  token: string;      // becomes the seat's when they are let in
+  watchers: number;
 }
 
 interface Watcher {
   seat: Seat | null;
+  claim: Claim | null;
   send: (u: Update) => void;
   gameNumber: number;
   global?: Json;
@@ -106,7 +117,7 @@ export interface SavedTable {
   gameId: string;
   gameVersion: string;
   target: number;
-  seats: { name: string; token: string; requestId: string; open: boolean; left: boolean }[];
+  seats: { name: string; token: string; requestId: string; open: boolean; left: boolean; moved?: boolean }[];
   store: Store<unknown> | null;
   seed: string;
   seedSalt: string;
@@ -136,6 +147,9 @@ export class Table<S = Json> {
   #watchers = new Set<Watcher>();
   #timers: unknown[] = [];
   #closed = false;
+  // The global scene of `store`, and how to get there from earlier ones. Most
+  // watchers are at the same one, so it is worked out once for all of them.
+  #shared: { store: Store<S> | null; scene: Json; from: Map<Json, Scene | undefined> } = { store: null, scene: null, from: new Map() };
 
   constructor(game: Game<S>, opts: TableOptions = {}) {
     this.game = game;
@@ -160,7 +174,7 @@ export class Table<S = Json> {
       gameId: this.game.id,
       gameVersion: this.game.version,
       target: this.target,
-      seats: this.#seats.map(({ name, token, requestId, open, left }) => ({ name, token, requestId, open, left })),
+      seats: this.#seats.map(({ name, token, requestId, open, left, moved }) => ({ name, token, requestId, open, left, moved })),
       store: this.#store,
       seed: this.#seed,
       seedSalt: this.#seedSalt,
@@ -182,7 +196,7 @@ export class Table<S = Json> {
     const s = structuredClone(saved);
     const t = new Table(game, { ...opts, id: s.id, seats: s.target });
     t.#lag = t.#clock.now() - s.at;
-    t.#seats = s.seats.map((x) => ({ ...x, watchers: 0, since: t.#now() }));
+    t.#seats = s.seats.map((x) => ({ ...x, moved: !!x.moved, claim: null, watchers: 0, since: t.#now() }));
     t.#store = s.store as Store<S> | null;
     t.#seed = s.seed;
     t.#seedSalt = s.seedSalt;
@@ -208,7 +222,7 @@ export class Table<S = Json> {
   }
 
   seats(): SeatInfo[] {
-    return this.#seats.map((s, seat) => ({ seat, name: s.name, connected: s.watchers > 0, open: s.open, left: s.left }));
+    return this.#seats.map((s, seat) => ({ seat, name: s.name, connected: s.watchers > 0, open: s.open, left: s.left, asked: !!s.claim, moved: s.moved }));
   }
 
   // Only once finished: before that the seed is still secret. For a game with
@@ -240,6 +254,7 @@ export class Table<S = Json> {
     if (token) {
       const seat = this.#seatOf(token);
       if (seat < 0) throw new UnknownToken();
+      this.#dismiss(this.#seats[seat]);
       if (name) this.#seats[seat].name = name;
       this.#seats[seat].open = false;
       this.#broadcast();
@@ -256,7 +271,55 @@ export class Table<S = Json> {
   }
 
   #newSeat(name: string, requestId: string): Seat {
-    return { name, token: this.#entropy(16), watchers: 0, since: this.#now(), requestId, open: false, left: false };
+    return { name, token: this.#entropy(16), watchers: 0, since: this.#now(), requestId, open: false, left: false, moved: false, claim: null };
+  }
+
+  // For a player whose browser does not know the seat any more: it was closed
+  // for good, or the host is at another address now, and a page's storage
+  // belongs to an address. The seat has to be empty. If others are at the table
+  // one of them has to say yes, since whoever sits there sees that hand; until
+  // then the token only watches.
+  claim(seat: number): { seat: number; token: string; waiting: boolean } {
+    const s = this.#seats[seat];
+    if (!Number.isInteger(seat) || !s || s.left) throw new GameError('no such seat');
+    if (s.watchers > 0) throw new GameError(`${s.name} is still connected`);
+    if (s.claim?.watchers) throw new GameError(`somebody is already asking for the seat of ${s.name}`);
+    const claim: Claim = { token: this.#entropy(16), watchers: 0 };
+    s.claim = claim;
+    const waiting = !s.open && this.#hasCompany(s);
+    if (!waiting) this.#admit(s, claim);
+    this.#broadcast();
+    return { seat, token: claim.token, waiting };
+  }
+
+  // Is somebody there who may answer for this seat? Whoever sat down after a
+  // game has no say about the seats of that game.
+  #hasCompany(s: Seat): boolean {
+    return this.#seats.some((x, i) => x !== s && x.watchers > 0 && this.#mayAnswer(i));
+  }
+
+  #mayAnswer(seat: number): boolean {
+    return !this.#store || seat < this.#store.seats;
+  }
+
+  #admit(s: Seat, claim: Claim): void {
+    s.token = claim.token;
+    s.requestId = ''; // or it would fetch the new token
+    s.claim = null;
+    s.open = false;
+    s.moved = true;
+    for (const w of this.#watchers) {
+      if (w.claim !== claim) continue;
+      w.claim = null;
+      w.seat = s;
+      s.watchers++;
+    }
+  }
+
+  // The seat's own token turned up, or somebody said no.
+  #dismiss(s: Seat): void {
+    for (const w of this.#watchers) if (w.claim && w.claim === s.claim) w.claim = null;
+    s.claim = null;
   }
 
   #takeOpenSeat(name: string, requestId: string): { seat: number; token: string } {
@@ -266,6 +329,7 @@ export class Table<S = Json> {
     const fresh = this.#newSeat(name || old.name, requestId);
     this.#seats[seat] = fresh;
     for (const w of this.#watchers) if (w.seat === old) this.#unseat(w);
+    this.#dismiss(old);
     this.#broadcast();
     return { seat, token: fresh.token };
   }
@@ -278,6 +342,7 @@ export class Table<S = Json> {
   #leave(seat: number): undefined {
     const s = this.#seats[seat];
     for (const w of this.#watchers) if (w.seat === s) this.#unseat(w);
+    this.#dismiss(s);
     s.watchers = 0;
     // After a game the result still refers to seat numbers, so the seat stays
     // in place until the next game renumbers them.
@@ -300,6 +365,7 @@ export class Table<S = Json> {
       this.#broadcast();
       return 'the game failed to start';
     }
+    for (const s of seats) s.moved = false;
     this.#seats = seats;
     this.#seed = seed;
     this.#seedSalt = seedSalt;
@@ -315,6 +381,7 @@ export class Table<S = Json> {
     const recent = others.find((s) => s.watchers > 0 || this.#now() - s.since < CLEAR_AFTER_MS);
     if (recent) return `${recent.name} ${recent.watchers > 0 ? 'is still connected' : 'was here a moment ago'}`;
     for (const w of this.#watchers) if (w.seat && w.seat !== caller) this.#unseat(w);
+    for (const s of this.#seats) this.#dismiss(s);
     this.#version = this.version;
     this.#store = null;
     this.#seats = caller ? [caller] : [];
@@ -327,6 +394,11 @@ export class Table<S = Json> {
     const done = (error?: string): ActResult => (error ? refuse(error) : { accepted: true, version: this.version });
     if (action === CLEAR_ACTION && (seat >= 0 || !token)) return done(this.#clear(this.#seats[seat] ?? null));
     if (seat < 0) return refuse('unknown seat token');
+    // Somebody plays here after all.
+    if (this.#seats[seat].claim) {
+      this.#dismiss(this.#seats[seat]);
+      this.#broadcast();
+    }
     if (action === START_ACTION) {
       if (this.phase === 'playing') return refuse('already started');
       if (this.#seats.filter((s) => !s.left).length < this.game.minSeats) return refuse('not enough players');
@@ -342,6 +414,17 @@ export class Table<S = Json> {
       if (target.watchers > 0) return refuse(`${target.name} is still connected`);
       if (this.phase !== 'playing') return done(this.#leave(args as number));
       target.open = true;
+      this.#broadcast();
+      return done();
+    }
+    if (action === ADMIT_ACTION) {
+      // Seats close up in the lobby, so the name says who was meant.
+      const a = args as { seat?: number; name?: string; yes?: boolean } | null;
+      const target = this.#seats[a?.seat as number];
+      if (!this.#mayAnswer(seat)) return refuse('you have no part in this game');
+      if (!target?.claim || (a?.name !== undefined && a.name !== target.name)) return refuse('nobody is asking for that seat any more');
+      if (a?.yes === true) this.#admit(target, target.claim);
+      else this.#dismiss(target);
       this.#broadcast();
       return done();
     }
@@ -407,22 +490,34 @@ export class Table<S = Json> {
 
   watch(token: string, send: (u: Update) => void): () => void {
     let seat: Seat | null = null;
+    let claim: Claim | null = null;
     if (token) {
       const i = this.#seatOf(token);
-      if (i < 0) throw new UnknownToken();
-      seat = this.#seats[i];
-      seat.watchers++;
-      seat.open = false;
+      claim = this.#seats.find((s) => s.claim?.token === token)?.claim ?? null;
+      if (i < 0 && !claim) throw new UnknownToken();
+      if (claim) claim.watchers++;
+      else {
+        seat = this.#seats[i];
+        this.#dismiss(seat);
+        seat.watchers++;
+        seat.open = false;
+      }
     }
-    const w: Watcher = { seat, send, gameNumber: this.#gameNumber, commitments: new Set(), reveals: new Set() };
+    const w: Watcher = { seat, claim, send, gameNumber: this.#gameNumber, commitments: new Set(), reveals: new Set() };
     this.#watchers.add(w);
     this.#broadcast();
     return () => {
       if (!this.#watchers.delete(w)) return;
+      if (w.claim && !--w.claim.watchers) {
+        const asked = this.#seats.find((s) => s.claim === w.claim);
+        if (asked) asked.claim = null;
+      }
       if (w.seat) {
         w.seat.watchers--;
         w.seat.since = this.#now();
       }
+      // Nobody is left to answer.
+      for (const s of this.#seats) if (s.claim?.watchers && !this.#hasCompany(s)) this.#admit(s, s.claim);
       this.#broadcast();
     };
   }
@@ -445,6 +540,7 @@ export class Table<S = Json> {
     const u: Update = {
       gameNumber: this.#gameNumber,
       seat,
+      claim: w.claim ? this.#seats.findIndex((s) => s.claim === w.claim) : null,
       now: this.#now(),
       version: this.version,
       phase: this.phase,
@@ -460,7 +556,14 @@ export class Table<S = Json> {
       const ops = diff(prev, next);
       return [ops.length ? { patch: ops } : undefined, next];
     };
-    [u.global, w.global] = scene(w.global, this.game.globalScene(store.game));
+    if (this.#shared.store !== store) this.#shared = { store, scene: this.game.globalScene(store.game), from: new Map() };
+    const { scene: now, from } = this.#shared;
+    if (w.global === undefined) [u.global, w.global] = scene(undefined, now);
+    else {
+      if (w.global !== now && !from.has(w.global)) from.set(w.global, scene(w.global, now)[0]);
+      u.global = w.global === now ? undefined : from.get(w.global);
+      w.global = now;
+    }
     // Someone who sat down after the game ended has no part in its scenes.
     if (seat !== null && seat < store.seats && this.game.localScene) {
       [u.local, w.local] = scene(w.local, this.game.localScene(store.game, seat));

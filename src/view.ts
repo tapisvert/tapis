@@ -9,6 +9,7 @@ export interface View {
   phase: Phase;
   gameNumber: number;
   seat: number | null;
+  claim: number | null; // the seat asked for, see Table.claim()
   now: number;          // host clock at the last update
   global: Json;
   local: Json;
@@ -28,6 +29,7 @@ export class ViewTracker {
     phase: 'waiting',
     gameNumber: 0,
     seat: null,
+    claim: null,
     now: 0,
     global: null,
     local: null,
@@ -54,6 +56,7 @@ export class ViewTracker {
     v.phase = u.phase;
     v.gameNumber = u.gameNumber;
     v.seat = u.seat;
+    v.claim = u.claim;
     v.now = u.now;
     v.seats = u.seats;
     v.deadlines = u.deadlines;

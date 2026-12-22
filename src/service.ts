@@ -49,8 +49,12 @@ export class TableService {
   join(req: Any): Any {
     const t = this.#table(req);
     try {
+      if (typeof req.claim_seat === 'number') {
+        const c = t.claim(req.claim_seat);
+        return { seat: c.seat, seat_token: c.token, waiting: c.waiting };
+      }
       const r = t.join(text(req.name).trim().slice(0, 40), text(req.seat_token), text(req.request_id));
-      return { seat: r.seat, seat_token: r.token };
+      return { seat: r.seat, seat_token: r.token, waiting: false };
     } catch (e) {
       throw asCallError(e);
     }

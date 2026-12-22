@@ -1,7 +1,8 @@
+import { createSocket } from 'node:dgram';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import * as nodeModule from 'node:module';
-import { networkInterfaces } from 'node:os';
+import { type NetworkInterfaceInfo, networkInterfaces } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import qrcode from 'qrcode-generator';
 import { type WebSocket, WebSocketServer } from 'ws';
@@ -48,13 +49,43 @@ function scriptJson(v: unknown): string {
   return JSON.stringify(v).replace(/</g, '\\u003c');
 }
 
-// Addresses a phone on the same network can probably use, best guess first:
-// container bridges and VPN tunnels are listed last.
-export function lanAddresses(): string[] {
+// The address this machine talks to the rest of the world from. Connecting a
+// UDP socket sends nothing, it only makes the system pick the route.
+function outboundAddress(): Promise<string> {
+  return new Promise((resolve) => {
+    const s = createSocket('udp4');
+    const done = () => {
+      let address = '';
+      try {
+        address = s.address().address;
+        s.close();
+      } catch {
+        // No route to anywhere: there is no such address.
+      }
+      resolve(address);
+    };
+    s.on('error', done);
+    s.connect(53, '192.0.2.1', done);
+  });
+}
+
+// Addresses a phone on the same network can probably use, best guess first.
+export async function lanAddresses(): Promise<string[]> {
+  return rankAddresses(networkInterfaces(), await outboundAddress());
+}
+
+// A 169.254 address is what an adapter gives itself when nobody on its network
+// did, so it is the last resort. Container bridges and VPN tunnels come after
+// the real ones, and among those the one with the default route is first.
+export function rankAddresses(interfaces: { [name: string]: NetworkInterfaceInfo[] | undefined }, outbound: string): string[] {
   const virtual = /^(docker|br-|veth|virbr|vmnet|vboxnet|tailscale|zt|tun|tap|wg|utun|bridge|vEthernet)/;
-  return Object.entries(networkInterfaces())
-    .flatMap(([name, list]) => (list ?? []).filter((i) => i.family === 'IPv4' && !i.internal).map((i) => ({ name, address: i.address })))
-    .sort((a, b) => Number(virtual.test(a.name)) - Number(virtual.test(b.name)))
+  const all = Object.entries(interfaces)
+    .flatMap(([name, list]) => (list ?? []).filter((i) => i.family === 'IPv4' && !i.internal).map((i) => ({ name, ...i })))
+    // A tunnel has no hardware address, or a network of its own size one.
+    .map((i) => ({ address: i.address, tunnel: virtual.test(i.name) || i.mac === '00:00:00:00:00:00' || i.netmask === '255.255.255.255' }));
+  const real = all.filter((i) => !i.address.startsWith('169.254.'));
+  return (real.length ? real : all)
+    .sort((a, b) => Number(a.tunnel) - Number(b.tunnel) || Number(b.address === outbound) - Number(a.address === outbound))
     .map((i) => i.address);
 }
 
@@ -263,7 +294,7 @@ export class Gateway {
     send(res, 200, type, ts ? nodeModule.stripTypeScriptTypes(bytes.toString()) : bytes.toString());
   }
 
-  #page(req: IncomingMessage, res: ServerResponse, id: string, game: WebGame, table: boolean): void {
+  async #page(req: IncomingMessage, res: ServerResponse, id: string, game: WebGame, table: boolean): Promise<void> {
     const seg = encodeURIComponent(id);
     const engine = `/engine/web/index.${EXT}`;
     const imports = { '@tapisvert/tapis': engine, '@tapisvert/tapis/web': engine };
@@ -271,7 +302,10 @@ export class Gateway {
     // Somebody looking at the page on the host itself may have opened
     // localhost, which is no use to a phone.
     const local = this.#everywhere && /^(localhost|127\.|\[::1\])/.test(host);
-    const origins = local ? lanAddresses().map((a) => `http://${a}:${this.#port}`) : [`http://${host}`];
+    const all = this.#everywhere ? (await lanAddresses()).map((a) => `http://${a}:${this.#port}`) : [];
+    const origins = local ? all : [`http://${host}`];
+    // A page opened under a public name is no business of the local network's.
+    const near = local || /^\d+(\.\d+){3}(:|$)/.test(host);
     const config = {
       tableId: id,
       title: game.title,
@@ -279,6 +313,8 @@ export class Gateway {
       maxSeats: this.#service.tables.get(id)?.target,
       screen: table ? 'table' : 'player',
       // "/" leads to the only table, and is easier to type.
+      // Where else the table may be found once this address has stopped working.
+      otherOrigins: near ? all.filter((o) => o !== `http://${host}`) : [],
       joinUrls: origins.map((o) => (this.#games.size === 1 ? `${o}/` : `${o}/t/${seg}/`)),
     };
     const mod = `/game/${seg}/${encodeURIComponent(game.module.pathname.split('/').at(-1) as string)}`;

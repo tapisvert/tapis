@@ -58,6 +58,11 @@ h1 { font-size: 1.5rem; } h2 { font-size: 1.2rem; }
 .result { flex: none; padding: 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; background: #0004; }
 .result strong { font-size: 1.15rem; }
 .strip { flex: none; background: var(--red); color: #fff; padding: 6px 12px; text-align: center; font-weight: 600; }
+.strip a { color: inherit; font-weight: 700; }
+.claims { display: grid; gap: 8px; }
+.door { position: fixed; z-index: 15; left: 50%; top: calc(60px + env(safe-area-inset-top)); transform: translateX(-50%); width: min(420px, calc(100vw - 24px)); }
+.door > div { display: grid; gap: 10px; background: var(--felt); border: 2px solid var(--gold); border-radius: 14px; padding: 12px 14px; box-shadow: 0 6px 24px #0008; }
+.door .row { display: flex; gap: 8px; } .door button { flex: 1; min-height: 44px; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 20;
   background: var(--card); color: var(--ink); padding: 12px 18px; border-radius: 12px; box-shadow: 0 6px 24px #0008; max-width: calc(100vw - 32px); }
 dialog { border: 0; border-radius: 18px; background: var(--felt); color: var(--chalk); width: min(420px, calc(100vw - 32px)); padding: 20px; max-height: calc(100dvh - 24px); overflow: auto; }

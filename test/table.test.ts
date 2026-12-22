@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, replay, START_ACTION, Table, type Update, ViewTracker } from '../src/index.ts';
+import { ADMIT_ACTION, CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, replay, START_ACTION, Table, type Update, ViewTracker } from '../src/index.ts';
+import { UnknownToken } from '../src/table.ts';
 import { counterEntropy, FakeClock, guess } from './fixtures.ts';
 
 function setup(seats = 2) {
@@ -130,7 +131,7 @@ test('the secret is committed at start, revealed at the end, and the game replay
 
 test('a forged reveal fails the client-side check', () => {
   const v = new ViewTracker();
-  const base = { version: 1, phase: 'playing' as const, deadlines: [], outcome: null, seats: [], gameNumber: 1, seat: null, now: 0 };
+  const base = { version: 1, phase: 'playing' as const, deadlines: [], outcome: null, seats: [], gameNumber: 1, seat: null, claim: null, now: 0 };
   v.apply({ ...base, commitments: [{ id: 's', hash: '00'.repeat(32) }], reveals: [] });
   assert.throws(() => v.apply({ ...base, commitments: [], reveals: [{ id: 's', salt: '00', value: 1 }] }), /does not match/);
 });
@@ -209,6 +210,91 @@ test('an absent player can be replaced mid-game, and only an absent one', () => 
   table.watch(c.token, (u) => views.push(u));
   assert.deepEqual(views[0].local, { snapshot: { notes: ['mine'] } }, 'the seat comes with its hand');
   assert.throws(() => table.join('', tokens[0]), /unknown seat token/);
+});
+
+test('a seat whose token is lost: taken back at once by somebody alone, with a yes when others are there', () => {
+  const { t: table } = setup(3);
+  const [a, b] = [table.join('Ann').token, table.join('Bob').token];
+  const watch = (token: string) => {
+    const seen: Update[] = [];
+    return { stop: table.watch(token, (u) => void seen.push(u)), last: () => seen.at(-1) as Update };
+  };
+  table.act(a, START_ACTION, null);
+  const ann = watch(a);
+  assert.throws(() => table.claim(0), /still connected/);
+  assert.throws(() => table.claim(7), /no such seat/);
+  ann.stop();
+  // Nobody else is there to ask.
+  const alone = table.claim(0);
+  assert.equal(alone.waiting, false);
+  assert.throws(() => table.watch(a, () => {}), UnknownToken);
+  const ann2 = watch(alone.token);
+  assert.equal(ann2.last().seat, 0);
+  assert.equal(ann2.last().seats[0].moved, true);
+  // Bob comes back while Ann is at the table: he sees no hand before her yes.
+  const asked = table.claim(1);
+  assert.equal(asked.waiting, true);
+  const bob = watch(asked.token);
+  assert.equal(ann2.last().seats[1].asked, true);
+  assert.deepEqual([bob.last().seat, bob.last().local], [null, undefined]);
+  assert.match(table.act(asked.token, 'guess', 1).error as string, /unknown seat token/);
+  assert.throws(() => table.claim(1), /already asking/);
+  assert.equal(table.act(alone.token, ADMIT_ACTION, { seat: 1, yes: true }).accepted, true);
+  assert.equal(bob.last().seat, 1);
+  assert.ok(bob.last().local);
+  assert.equal(table.seats()[1].connected, true);
+  assert.throws(() => table.watch(b, () => {}), UnknownToken);
+  // A no, a claim given up, and a seat whose own phone turns up again.
+  bob.stop();
+  const no = watch(table.claim(1).token);
+  table.act(alone.token, ADMIT_ACTION, { seat: 1, yes: false });
+  assert.deepEqual([no.last().seat, no.last().seats[1].asked], [null, false]);
+  assert.match(table.act(alone.token, ADMIT_ACTION, { seat: 1, yes: true }).error as string, /nobody is asking/);
+  watch(table.claim(1).token).stop();
+  assert.equal(table.seats()[1].asked, false);
+  const late = table.claim(1);
+  const thief = watch(late.token);
+  watch(asked.token);
+  assert.equal(thief.last().seats[1].asked, false);
+  assert.throws(() => table.watch(late.token, () => {}), UnknownToken);
+});
+
+test('claims: who may answer, and what becomes of one when people come and go', () => {
+  const table = new Table({ ...guess, maxSeats: 4 }, { seats: 4, clock: new FakeClock(), entropy: counterEntropy() });
+  const [ann, bob] = ['Ann', 'Bob'].map((n) => table.join(n, '', `join ${n}`).token);
+  const last = new Map<string, Update>();
+  const watch = (token: string) => table.watch(token, (u) => void last.set(token, u));
+  // In the lobby seats close up, and the claim goes along.
+  const cy = table.join('Cy').token;
+  const stop = watch(cy);
+  watch(table.claim(1).token);
+  const asked = [...last.keys()].at(-1) as string;
+  assert.equal(last.get(asked)?.claim, 1);
+  table.act(ann, LEAVE_ACTION, null);
+  assert.equal(last.get(asked)?.claim, 0);
+  assert.match(table.act(cy, ADMIT_ACTION, { seat: 0, name: 'Ann', yes: true }).error as string, /nobody is asking/);
+  // The owner plays on without watching: the claim is void.
+  table.act(bob, START_ACTION, null);
+  assert.deepEqual([last.get(asked)?.claim, last.get(asked)?.seat], [null, null]);
+  // The last one who could answer goes away: nobody is left to ask.
+  const again = table.claim(0);
+  assert.equal(again.waiting, true);
+  watch(again.token);
+  stop();
+  assert.equal(last.get(again.token)?.seat, 0);
+  // The join call of the old device does not fetch the new token.
+  assert.throws(() => table.join('', '', 'join Bob'), /already started/);
+  // Whoever sits down after the game has no say about its seats.
+  const store = table.store as unknown as { secrets: { secret: { value: number } }; game: { turn: number } };
+  const turn = store.game.turn;
+  assert.ok(table.act([again.token, cy][turn], 'guess', store.secrets.secret.value).accepted);
+  assert.equal(table.phase, 'finished');
+  watch(cy);
+  const eve = table.join('Eve').token;
+  const seat = table.seats().findIndex((s) => s.name === 'Bob');
+  assert.equal(table.seats()[seat].connected, true);
+  table.act(again.token, LEAVE_ACTION, null);
+  assert.match(table.act(eve, ADMIT_ACTION, { seat, yes: true }).error as string, /no part in this game/);
 });
 
 test('a deadline further away than a timer can hold does not fire early', () => {

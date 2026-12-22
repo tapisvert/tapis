@@ -1,4 +1,4 @@
-import { CLEAR_ACTION, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from '../actions.ts';
+import { ADMIT_ACTION, CLEAR_ACTION, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from '../actions.ts';
 import type { Json } from '../json.ts';
 import type { SeatInfo } from '../table.ts';
 import type { View } from '../view.ts';
@@ -44,6 +44,7 @@ interface Config {
   title: string;
   screen: 'table' | 'player';
   joinUrls: string[];
+  otherOrigins: string[];
   minSeats: number;
   maxSeats: number;
 }
@@ -107,13 +108,16 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
   const seats = el('ul', { class: 'seats' });
   const stage = el('main', { class: 'stage' });
   const result = el('div', { class: 'result', role: 'status', hidden: true });
-  app.replaceChildren(strip, bar, seats, stage, result);
+  const door = el('div', { class: 'door', role: 'alert', hidden: true });
+  app.replaceChildren(strip, bar, seats, stage, result, door);
 
   let view: View | null = null;
   let token = isTable ? '' : store.get(key);
   let screen: GameScreen | null = null;
   let mounted = '';
   let wasMyTurn = false;
+  let cameBack: { game: number; seats: boolean[] } = { game: 0, seats: [] }; // who had come back on another device
+  let asking: number | null = null; // the seat this device has asked for
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let toast: HTMLElement | null = null;
 
@@ -131,7 +135,19 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     token,
     onView(v) {
       view = v;
+      if (asking !== null && v.seat !== null) {
+        say(`Welcome back, ${seatName(v, v.seat)}.`);
+        asking = null;
+      }
+      if (asking !== null && v.claim === null) {
+        say('Not this time: the player is back, or somebody said no.');
+        asking = null;
+        // Another tab may hold a seat; what it stored is not ours to clear.
+        token = store.get(key);
+        client.resume(token);
+      } else if (v.claim !== null) asking = v.claim;
       render(v);
+      showDoor(v);
     },
     onLink: showLink,
     onToken(t) {
@@ -144,7 +160,8 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
       token = other === old ? '' : other;
       if (!token) {
         store.set(key, '');
-        say('This seat is no longer yours. Join again to play.');
+        say(asking === null ? 'This seat is no longer yours. Join again to play.' : 'That did not work. Ask again.');
+        asking = null;
       }
       return token;
     },
@@ -176,7 +193,22 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
   function showLink(s: LinkState): void {
     clearTimeout(linkTimer);
     if (s === 'open') showStrip('');
-    else linkTimer = setTimeout(() => showStrip('Connection lost. Reconnecting...'), 700);
+    else {
+      linkTimer = setTimeout(() => {
+        showStrip('Connection lost. Reconnecting...');
+        linkTimer = setTimeout(offerOrigins, 4000);
+      }, 700);
+    }
+  }
+  // The host may be alive under another address: a VPN came up, or the wifi
+  // changed. What this page has stored stays behind, so the link brings the
+  // seat along.
+  function offerOrigins(): void {
+    if (!config.otherOrigins.length) return;
+    const links = config.otherOrigins.map((o) =>
+      el('a', { href: `${o}${location.pathname}${location.search}${token ? `#seat=${token}` : ''}` }, o.replace('http://', '')),
+    );
+    strip.append(' Or go on at ', ...links.flatMap((a, i) => (i ? [' or ', a] : [a])));
   }
   function showStrip(text: string): void {
     strip.textContent = text;
@@ -274,7 +306,7 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
   function seatItems(v: View, active: number[]): HTMLElement[] {
     return v.seats.map((s: SeatInfo) => {
       const mine = s.seat === v.seat;
-      const note = s.left ? 'left' : s.open ? 'free' : !s.connected ? 'away' : mine ? 'you' : '';
+      const note = s.left ? 'left' : s.open ? 'free' : !s.connected ? 'away' : mine ? 'you' : s.moved ? 'on a new device' : '';
       const on = active.includes(s.seat);
       const item = el(
         'li',
@@ -293,6 +325,49 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     const question =
       v.phase === 'playing' ? `Let somebody else take over from ${s.name}? They will see what ${s.name} sees.` : `Remove ${s.name} from the table?`;
     if (confirm(question)) void act(OPEN_ACTION, s.seat);
+  }
+
+  // For a player this device does not know, or does not know any more.
+  function claimButtons(v: View): HTMLElement[] {
+    if (asking !== null) return [el('span', { class: 'muted' }, `The others have to let you in as ${seatName(v, asking)}.`)];
+    return v.seats
+      .filter((s) => !s.connected && !s.left && !s.asked)
+      .map((s) => el('button', { class: 'quiet', 'data-claim': s.seat, onclick: () => void claim(s) }, `I am ${s.name}`));
+  }
+
+  async function claim(s: SeatInfo): Promise<void> {
+    await attempt(async () => {
+      if (!(await client.claim(s.seat))) say(`Welcome back, ${s.name}.`);
+    });
+    if (view) render(view);
+  }
+
+  // Somebody else's claim, for those who sit here to answer.
+  function showDoor(v: View): void {
+    const asked = v.seats.filter((s) => s.asked);
+    door.hidden = !asked.length || (v.seat === null && !isTable);
+    door.replaceChildren(
+      ...asked.map((s) =>
+        el(
+          'div',
+          {},
+          el('strong', {}, `Somebody says they are ${s.name}, on another device.`),
+          v.seat === null
+            ? el('span', {}, 'One of the players can let them in.')
+            : el(
+                'span',
+                { class: 'row' },
+                el('button', { onclick: () => void act(ADMIT_ACTION, { seat: s.seat, name: s.name, yes: true }) }, 'Let them in'),
+                el('button', { class: 'quiet', onclick: () => void act(ADMIT_ACTION, { seat: s.seat, name: s.name, yes: false }) }, 'No'),
+              ),
+        ),
+      ),
+    );
+    for (const s of v.seats) {
+      const news = cameBack.game === v.gameNumber && s.moved && cameBack.seats[s.seat] === false;
+      if (news && s.seat !== v.seat && (v.seat !== null || isTable)) say(`${s.name} is back, on another device.`);
+    }
+    cameBack = { game: v.gameNumber, seats: v.seats.map((s) => s.moved) };
   }
 
   // Everybody else is gone, so this device may wipe the table.
@@ -368,7 +443,14 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
           : `${present} of up to ${config.maxSeats} players are here`;
       if (isTable) {
         setLobby('table', () => el('div', { class: 'lobby' }, el('h1', {}, 'Scan to play'), invite(), el('p', { class: 'status muted' })));
-      } else if (v.seat === null) setLobby('join', () => joinForm('Join'));
+      } else if (v.seat === null) {
+        setLobby('join', () => {
+          const form = joinForm('Join');
+          form.append(el('div', { class: 'claims' }));
+          return form;
+        });
+        stage.querySelector('.claims')?.replaceChildren(...claimButtons(v).map((b) => (b.setAttribute('type', 'button'), b)));
+      }
       else {
         setLobby('wait', () =>
           el(
@@ -408,6 +490,14 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
           el('button', { onclick: () => takeOver() }, 'Take it'),
         );
         result.hidden = false;
+      } else if (v.seat === null && !isTable) {
+        const claims = claimButtons(v);
+        result.replaceChildren(
+          el('strong', {}, claims.length ? (asking === null ? 'Lost your seat?' : 'Asking...') : 'You are watching this game.'),
+          ...claims,
+        );
+        if (deserted(v)) result.append(el('button', { class: 'quiet', onclick: clearTable }, 'Start afresh'));
+        result.hidden = false;
       } else if (v.seat === null && deserted(v)) offerClear();
       return;
     }
@@ -416,8 +506,12 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
       if (v.seat !== null) {
         const enough = present >= config.minSeats;
         result.append(el('button', { onclick: () => void act(START_ACTION), disabled: !enough }, enough ? 'Play again' : 'Waiting for players'));
-      } else if (present < config.maxSeats) result.append(el('button', { onclick: () => takeOver() }, 'Join the next game'));
-      else if (deserted(v)) return offerClear();
+      } else if (present < config.maxSeats) result.append(el('button', { onclick: () => takeOver() }, 'Join the next game'), ...claimButtons(v));
+      else if (deserted(v)) {
+        offerClear();
+        result.append(...claimButtons(v));
+        return;
+      } else result.append(...claimButtons(v));
     }
     result.hidden = false;
   }
