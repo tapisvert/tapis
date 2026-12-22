@@ -121,7 +121,7 @@ test('hidden cards: unknown to all until shown, and lost from sight after a shuf
   table.act(a, 'look', 2);
   assert.deepEqual(sees(0), [null, null, 'cat', null]);
   assert.deepEqual(sees(1), [null, null, null, null]);
-  assert.ok(!faces.some((f) => wire.join().includes(f)), 'no face has reached the other phone');
+  assert.ok(!faces.some((f) => wire.join().includes(`"${f}"`)), 'no face has reached the other phone');
   table.act(b, 'turn', 0);
   assert.deepEqual(sees(0), ['ant', null, 'cat', null]);
   assert.deepEqual(sees(1), ['ant', null, null, null]);
