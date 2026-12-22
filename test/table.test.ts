@@ -302,3 +302,34 @@ test('a game that fails to start leaves the finished one and its seats alone', (
   assert.equal(table.act(b, START_ACTION, null).accepted, true);
   assert.equal(seen.at(-1)?.seat, 0);
 });
+
+test('a secret shown to one seat reaches that seat only, and checks against its commitment', () => {
+  const { table, tokens } = seated(['a', 'b'], 2);
+  const [a, b, spectator] = [new ViewTracker(), new ViewTracker(), new ViewTracker()];
+  table.watch(tokens[0], (u) => a.apply(u));
+  table.watch(tokens[1], (u) => b.apply(u));
+  table.watch('', (u) => spectator.apply(u));
+  assert.equal(table.act(tokens[1], 'peek', null).accepted, true);
+  assert.equal(b.view.revealed.get('secret'), secret(table));
+  assert.equal(a.view.revealed.size, 0);
+  assert.equal(spectator.view.revealed.size, 0);
+  // A second device of the same player gets it too.
+  const late = new ViewTracker();
+  table.watch(tokens[1], (u) => late.apply(u));
+  assert.equal(late.view.revealed.get('secret'), secret(table));
+  table.act(tokens[0], 'forget', null);
+  assert.equal(table.store?.secrets.secret, undefined);
+});
+
+test('keepSeed: the seed and unopened secrets stay closed after the game', () => {
+  const quiet: typeof guess = { ...guess, keepSeed: true, act: (s, i, ctx) => (i.action === 'win' ? { ...s, winner: i.seat } : guess.act(s, i, ctx)) };
+  const table = new Table(quiet, { id: 't', seats: 2, clock: new FakeClock(), entropy: counterEntropy() });
+  const token = table.join('a').token;
+  table.join('b');
+  const v = new ViewTracker();
+  table.watch(token, (u) => v.apply(u));
+  table.act(token, 'win', null);
+  assert.equal(v.view.phase, 'finished');
+  assert.deepEqual([...v.view.commitments.keys()].sort(), ['secret', 'tapis.seed']);
+  assert.equal(v.view.revealed.size, 0);
+});

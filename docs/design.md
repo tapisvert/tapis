@@ -21,7 +21,9 @@ game model and drops the framework around it.
   per-player scene was in its design notes. tapis implements both.
 - **The PRNG lives in the store.** papan stored the seedrandom state in the
   store and advanced it on each step, so a game replays from its seed. tapis
-  does the same with sfc32 (four 32-bit words, plain JSON).
+  does the same with SHA-256 in counter mode, seed and position as plain JSON:
+  a small statistical generator could be worked out from the cards that have
+  been seen.
 - **Deadlines are data.** A reducer calls `ctx.setDeadline(id, ms)`; the
   absolute time is written to `store.deadlines`. When it falls due the host
   dispatches an `expire` event, which goes through the reducer like any other.
@@ -62,9 +64,14 @@ to be checkable afterwards.
   throws if any recorded event is rejected, which is what a log edited after
   the fact produces.
 
-Open question for hold'em: revealing the seed at the end also reveals mucked
-hands. A game that must keep those private will need a per-secret "never
-reveal" flag and salts that do not come from the seed.
+- `ctx.show(id, seat)` opens a secret to one seat. A card game commits every
+  card on its own, shows each player theirs, and each phone checks what it was
+  dealt against the commitment everybody received before the first bet.
+- Opening the seed at the end opens every secret with it, folded poker hands
+  included. A game sets `keepSeed` when those have to stay hidden. Its players
+  can then check that each card they saw was fixed before the betting, but not
+  that the deck was shuffled fairly; for that, players would have to
+  contribute to the seed.
 
 ### gRPC is the interface
 

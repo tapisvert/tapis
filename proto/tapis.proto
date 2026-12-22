@@ -109,6 +109,7 @@ message Commitment {
   string hash_hex = 2;
 }
 
+// Opens a commitment, to everybody or only to the seat this Update goes to.
 message Reveal {
   string id = 1;
   string salt_hex = 2;

@@ -32,7 +32,8 @@ export async function serveGame<S>(game: Game<S>, o: ServeOptions): Promise<{ ho
   if (lan.length) {
     print(`\nPlayers open this in a browser on the same network:\n`);
     print(terminalQr(page(lan[0])));
-    print(lan.map((a) => `  ${page(a)}`).join('\n'));
+    print(`  ${page(lan[0])}`);
+    if (lan.length > 1) print(`\nIf that one does not open, try ${lan.slice(1).map(page).join(' or ')}`);
     print(`\nFor a screen everybody can see, open ${page(lan[0])}t/${encodeURIComponent(o.id)}/table`);
   } else {
     print(`\nNo network found, so only this machine can play: ${page('localhost')}`);

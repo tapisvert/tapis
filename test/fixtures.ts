@@ -30,6 +30,14 @@ export const guess: Game<GuessState> = {
       ctx.setDeadline('scribble', 5);
       throw new GameError('scribble is never allowed');
     }
+    if (action === 'peek') {
+      ctx.show('secret', seat);
+      return s;
+    }
+    if (action === 'forget') {
+      ctx.forget('secret');
+      return s;
+    }
     if (action !== 'guess') throw new GameError(`unknown action ${action}`);
     if (seat !== s.turn) throw new GameError('not your turn');
     const n = args as number;
