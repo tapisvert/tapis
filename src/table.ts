@@ -21,6 +21,7 @@ export interface SeatInfo {
 export interface Update {
   gameNumber: number; // 0 before the first game; a new number means the scenes start over
   seat: number | null; // the watcher's own seat, null for a spectator
+  claim: number | null; // the seat it has asked for, until that is answered
   now: number; // host clock, so a client can show deadlines without trusting its own
   version: number;
   phase: Phase;
@@ -253,6 +254,7 @@ export class Table<S = Json> {
     if (token) {
       const seat = this.#seatOf(token);
       if (seat < 0) throw new UnknownToken();
+      this.#dismiss(this.#seats[seat]);
       if (name) this.#seats[seat].name = name;
       this.#seats[seat].open = false;
       this.#broadcast();
@@ -284,14 +286,25 @@ export class Table<S = Json> {
     if (s.claim?.watchers) throw new GameError(`somebody is already asking for the seat of ${s.name}`);
     const claim: Claim = { token: this.#entropy(16), watchers: 0 };
     s.claim = claim;
-    const waiting = !s.open && this.#seats.some((x) => x !== s && x.watchers > 0);
+    const waiting = !s.open && this.#hasCompany(s);
     if (!waiting) this.#admit(s, claim);
     this.#broadcast();
     return { seat, token: claim.token, waiting };
   }
 
+  // Is somebody there who may answer for this seat? Whoever sat down after a
+  // game has no say about the seats of that game.
+  #hasCompany(s: Seat): boolean {
+    return this.#seats.some((x, i) => x !== s && x.watchers > 0 && this.#mayAnswer(i));
+  }
+
+  #mayAnswer(seat: number): boolean {
+    return !this.#store || seat < this.#store.seats;
+  }
+
   #admit(s: Seat, claim: Claim): void {
     s.token = claim.token;
+    s.requestId = ''; // or it would fetch the new token
     s.claim = null;
     s.open = false;
     s.moved = true;
@@ -381,6 +394,11 @@ export class Table<S = Json> {
     const done = (error?: string): ActResult => (error ? refuse(error) : { accepted: true, version: this.version });
     if (action === CLEAR_ACTION && (seat >= 0 || !token)) return done(this.#clear(this.#seats[seat] ?? null));
     if (seat < 0) return refuse('unknown seat token');
+    // Somebody plays here after all.
+    if (this.#seats[seat].claim) {
+      this.#dismiss(this.#seats[seat]);
+      this.#broadcast();
+    }
     if (action === START_ACTION) {
       if (this.phase === 'playing') return refuse('already started');
       if (this.#seats.filter((s) => !s.left).length < this.game.minSeats) return refuse('not enough players');
@@ -400,9 +418,11 @@ export class Table<S = Json> {
       return done();
     }
     if (action === ADMIT_ACTION) {
-      const a = args as { seat?: number; yes?: boolean } | null;
+      // Seats close up in the lobby, so the name says who was meant.
+      const a = args as { seat?: number; name?: string; yes?: boolean } | null;
       const target = this.#seats[a?.seat as number];
-      if (!target?.claim) return refuse('nobody is asking for that seat any more');
+      if (!this.#mayAnswer(seat)) return refuse('you have no part in this game');
+      if (!target?.claim || (a?.name !== undefined && a.name !== target.name)) return refuse('nobody is asking for that seat any more');
       if (a?.yes === true) this.#admit(target, target.claim);
       else this.#dismiss(target);
       this.#broadcast();
@@ -496,6 +516,8 @@ export class Table<S = Json> {
         w.seat.watchers--;
         w.seat.since = this.#now();
       }
+      // Nobody is left to answer.
+      for (const s of this.#seats) if (s.claim?.watchers && !this.#hasCompany(s)) this.#admit(s, s.claim);
       this.#broadcast();
     };
   }
@@ -518,6 +540,7 @@ export class Table<S = Json> {
     const u: Update = {
       gameNumber: this.#gameNumber,
       seat,
+      claim: w.claim ? this.#seats.findIndex((s) => s.claim === w.claim) : null,
       now: this.#now(),
       version: this.version,
       phase: this.phase,

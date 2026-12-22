@@ -131,7 +131,7 @@ test('the secret is committed at start, revealed at the end, and the game replay
 
 test('a forged reveal fails the client-side check', () => {
   const v = new ViewTracker();
-  const base = { version: 1, phase: 'playing' as const, deadlines: [], outcome: null, seats: [], gameNumber: 1, seat: null, now: 0 };
+  const base = { version: 1, phase: 'playing' as const, deadlines: [], outcome: null, seats: [], gameNumber: 1, seat: null, claim: null, now: 0 };
   v.apply({ ...base, commitments: [{ id: 's', hash: '00'.repeat(32) }], reveals: [] });
   assert.throws(() => v.apply({ ...base, commitments: [], reveals: [{ id: 's', salt: '00', value: 1 }] }), /does not match/);
 });
@@ -257,6 +257,44 @@ test('a seat whose token is lost: taken back at once by somebody alone, with a y
   watch(asked.token);
   assert.equal(thief.last().seats[1].asked, false);
   assert.throws(() => table.watch(late.token, () => {}), UnknownToken);
+});
+
+test('claims: who may answer, and what becomes of one when people come and go', () => {
+  const table = new Table({ ...guess, maxSeats: 4 }, { seats: 4, clock: new FakeClock(), entropy: counterEntropy() });
+  const [ann, bob] = ['Ann', 'Bob'].map((n) => table.join(n, '', `join ${n}`).token);
+  const last = new Map<string, Update>();
+  const watch = (token: string) => table.watch(token, (u) => void last.set(token, u));
+  // In the lobby seats close up, and the claim goes along.
+  const cy = table.join('Cy').token;
+  const stop = watch(cy);
+  watch(table.claim(1).token);
+  const asked = [...last.keys()].at(-1) as string;
+  assert.equal(last.get(asked)?.claim, 1);
+  table.act(ann, LEAVE_ACTION, null);
+  assert.equal(last.get(asked)?.claim, 0);
+  assert.match(table.act(cy, ADMIT_ACTION, { seat: 0, name: 'Ann', yes: true }).error as string, /nobody is asking/);
+  // The owner plays on without watching: the claim is void.
+  table.act(bob, START_ACTION, null);
+  assert.deepEqual([last.get(asked)?.claim, last.get(asked)?.seat], [null, null]);
+  // The last one who could answer goes away: nobody is left to ask.
+  const again = table.claim(0);
+  assert.equal(again.waiting, true);
+  watch(again.token);
+  stop();
+  assert.equal(last.get(again.token)?.seat, 0);
+  // The join call of the old device does not fetch the new token.
+  assert.throws(() => table.join('', '', 'join Bob'), /already started/);
+  // Whoever sits down after the game has no say about its seats.
+  const store = table.store as unknown as { secrets: { secret: { value: number } }; game: { turn: number } };
+  const turn = store.game.turn;
+  assert.ok(table.act([again.token, cy][turn], 'guess', store.secrets.secret.value).accepted);
+  assert.equal(table.phase, 'finished');
+  watch(cy);
+  const eve = table.join('Eve').token;
+  const seat = table.seats().findIndex((s) => s.name === 'Bob');
+  assert.equal(table.seats()[seat].connected, true);
+  table.act(again.token, LEAVE_ACTION, null);
+  assert.match(table.act(eve, ADMIT_ACTION, { seat, yes: true }).error as string, /no part in this game/);
 });
 
 test('a deadline further away than a timer can hold does not fire early', () => {

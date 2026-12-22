@@ -57,6 +57,7 @@ export function updateToWire(u: Update): object {
     seats: u.seats,
     game_number: u.gameNumber,
     ...(u.seat === null ? {} : { seat: u.seat }),
+    ...(u.claim === null ? {} : { claim: u.claim }),
     now_unix_ms: u.now,
   };
 }
@@ -73,6 +74,7 @@ export interface WireUpdate {
   seats: SeatInfo[];
   game_number: number;
   seat?: number | null;
+  claim?: number | null;
   _seat?: string; // proto-loader's presence marker for the optional field
   now_unix_ms: number;
 }
@@ -90,6 +92,7 @@ export function updateFromWire(w: WireUpdate): Update {
     seats: w.seats,
     gameNumber: w.game_number,
     seat: w.seat ?? null,
+    claim: w.claim ?? null,
     now: w.now_unix_ms,
   };
 }

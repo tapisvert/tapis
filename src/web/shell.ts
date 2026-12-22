@@ -136,14 +136,16 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     onView(v) {
       view = v;
       if (asking !== null && v.seat !== null) {
-        say(`Welcome back, ${seatName(v, asking)}.`);
+        say(`Welcome back, ${seatName(v, v.seat)}.`);
         asking = null;
       }
-      if (asking !== null && !v.seats[asking]?.asked) {
-        say(`Not this time: ${seatName(v, asking)} is back, or somebody said no.`);
+      if (asking !== null && v.claim === null) {
+        say('Not this time: the player is back, or somebody said no.');
         asking = null;
-        client.forget();
-      }
+        // Another tab may hold a seat; what it stored is not ours to clear.
+        token = store.get(key);
+        client.resume(token);
+      } else if (v.claim !== null) asking = v.claim;
       render(v);
       showDoor(v);
     },
@@ -335,8 +337,7 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
 
   async function claim(s: SeatInfo): Promise<void> {
     await attempt(async () => {
-      if (await client.claim(s.seat)) asking = s.seat;
-      else say(`Welcome back, ${s.name}.`);
+      if (!(await client.claim(s.seat))) say(`Welcome back, ${s.name}.`);
     });
     if (view) render(view);
   }
@@ -356,8 +357,8 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
             : el(
                 'span',
                 { class: 'row' },
-                el('button', { onclick: () => void act(ADMIT_ACTION, { seat: s.seat, yes: true }) }, 'Let them in'),
-                el('button', { class: 'quiet', onclick: () => void act(ADMIT_ACTION, { seat: s.seat, yes: false }) }, 'No'),
+                el('button', { onclick: () => void act(ADMIT_ACTION, { seat: s.seat, name: s.name, yes: true }) }, 'Let them in'),
+                el('button', { class: 'quiet', onclick: () => void act(ADMIT_ACTION, { seat: s.seat, name: s.name, yes: false }) }, 'No'),
               ),
         ),
       ),

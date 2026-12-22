@@ -95,6 +95,13 @@ export class WebClient {
     return r.join.waiting;
   }
 
+  // Go on with another token, or none, without telling onToken.
+  resume(token: string): void {
+    this.#unsaved = false;
+    this.#token = token;
+    this.#watch();
+  }
+
   async act(action: string, args: Json = null, expectedVersion = 0): Promise<ActResult> {
     const r = await this.#call({
       act: {

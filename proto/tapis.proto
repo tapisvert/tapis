@@ -27,7 +27,7 @@ service Table {
   // seated), tapis.leave (give up the caller's seat, not during a game),
   // tapis.open (args: a seat number; let somebody take over the seat of a
   // player who has disconnected, or drop it between games), tapis.admit (args:
-  // {"seat": n, "yes": true or false}; answer somebody who claims that seat)
+  // {"seat": n, "name": its player, "yes": true or false}; answer somebody who claims that seat)
   // and tapis.clear (empty a table whose other players are all gone; the only
   // one that works without a seat token).
   // The engine runs the game's reducer; the result reaches every watcher as an
@@ -83,8 +83,8 @@ message JoinReply {
   int32 seat = 1;
   string seat_token = 2;
   // The others have to say yes first (tapis.admit). Watch with the token: the
-  // Update that names a seat is the yes, SeatInfo.asked going false without
-  // one is a no, and the token is void then.
+  // Update that names a seat is the yes. One with neither a seat nor a claim is
+  // a no, and the token is void then.
   bool waiting = 3;
 }
 
@@ -152,6 +152,7 @@ message Update {
   int32 game_number = 10;
   optional int32 seat = 11;            // the watcher's own seat, absent for spectators
   int64 now_unix_ms = 12;              // host clock when sent; deadlines are on this clock
+  optional int32 claim = 13;           // the seat this watcher has asked for, until it is answered
 }
 
 message ActRequest {
