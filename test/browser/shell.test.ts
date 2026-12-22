@@ -93,6 +93,7 @@ test('three players join, start early, one wins, and they play again', async () 
     assert.equal(await a.locator('.seat .name').nth(1).textContent(), '<b>Bob</b>', 'a name is text, not markup');
     await a.tap('.start');
     await b.waitForSelector('.guess');
+    await a.waitForSelector('.guess');
     assert.match(await a.title(), /^Your turn/);
     assert.equal(await b.title(), 'Guess');
     await b.fill('.guess input', '5');
@@ -101,12 +102,12 @@ test('three players join, start early, one wins, and they play again', async () 
     await a.fill('.guess input', String(secret(t.table)));
     await a.tap('.guess button');
     await b.waitForSelector('text=Ann wins');
-    assert.equal(await a.locator('.result strong').textContent(), 'You win!');
+    await a.waitForSelector('text=You win!');
     // Bob leaves, Cat takes a place, and the seats close up.
     await b.tap('text=Menu');
     await b.tap('text=Leave the table');
     await b.waitForSelector('text=Join the next game');
-    assert.ok(await a.locator('text=Waiting for players').isVisible());
+    await a.waitForSelector('text=Waiting for players');
     const c = await t.phone();
     await c.tap('text=Join the next game');
     await t.join(c, 'Cat');
