@@ -22,7 +22,12 @@ service Table {
   // only.
   rpc Watch(WatchRequest) returns (stream Update);
 
-  // Submit an action for a seat. The engine runs the game's reducer; the
+  // Submit an action for a seat. Names starting with "tapis." belong to the
+  // engine: tapis.start (start the first or the next game with whoever is
+  // seated), tapis.leave (give up the caller's seat, not during a game) and
+  // tapis.open (args: a seat number; let somebody take over the seat of a
+  // player who has disconnected).
+  // The engine runs the game's reducer; the
   // result reaches every watcher as an Update.
   rpc Act(ActRequest) returns (ActReply);
 }
@@ -35,6 +40,8 @@ message SeatInfo {
   int32 seat = 1;
   string name = 2;      // empty when the seat is free
   bool connected = 3;
+  bool open = 4;        // its player is gone; anyone may join it mid-game
+  bool left = 5;        // walked away after the game; dropped at the next start
 }
 
 message TableInfo {
@@ -122,6 +129,12 @@ message Update {
   repeated Deadline deadlines = 7;     // the full current set
   Outcome outcome = 8;                 // set once phase is FINISHED
   repeated SeatInfo seats = 9;         // the full current set
+  // Counts the games played at this table, 0 before the first. When it
+  // changes the scenes restart from a snapshot, and earlier commitments and
+  // reveals no longer apply.
+  int32 game_number = 10;
+  optional int32 seat = 11;            // the watcher's own seat, absent for spectators
+  int64 now_unix_ms = 12;              // host clock when sent; deadlines are on this clock
 }
 
 message ActRequest {
@@ -136,4 +149,41 @@ message ActReply {
   bool accepted = 1;
   string error = 2;         // set when not accepted
   int64 version = 3;        // table version after the action
+}
+
+// The websocket gateway. Browsers cannot speak gRPC, so the host also serves
+// the calls above on a websocket: one frame per websocket message, in the
+// protobuf JSON mapping, with the field names as written in this file and
+// int64 as JSON numbers.
+//
+// The client picks an id for each call and the host answers with the same id.
+// A watch answers with an Update per change until the client sends "stop" with
+// the watch's id, or the socket closes.
+message ClientFrame {
+  int64 id = 1;
+  oneof call {
+    DescribeRequest describe = 2;
+    JoinRequest join = 3;
+    WatchRequest watch = 4;
+    ActRequest act = 5;
+    StopRequest stop = 6;
+  }
+}
+
+message StopRequest {}
+
+message HostFrame {
+  int64 id = 1;
+  oneof reply {
+    TableInfo describe = 2;
+    JoinReply join = 3;
+    Update update = 4;
+    ActReply act = 5;
+    CallError error = 6;
+  }
+}
+
+message CallError {
+  string code = 1;      // the gRPC status name, e.g. "NOT_FOUND"
+  string message = 2;
 }

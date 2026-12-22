@@ -19,7 +19,7 @@ export function phaseFromWire(p: string): Phase {
   return hit;
 }
 
-type WireScene = { snapshot_json?: string; patch?: { ops: { op: string; path: string; value_json: string }[] }; body?: string };
+type WireScene = { snapshot_json?: string; patch?: { ops: { op: string; path: string; value_json: string }[] } | null };
 
 function sceneToWire(s: Scene | undefined): WireScene | null {
   if (!s) return null;
@@ -32,10 +32,11 @@ function sceneToWire(s: Scene | undefined): WireScene | null {
 }
 
 function sceneFromWire(s: WireScene | null | undefined): Scene | undefined {
-  if (!s || !s.body) return undefined;
-  if (s.body === 'snapshot_json') return { snapshot: JSON.parse(s.snapshot_json as string) as Json };
+  if (!s) return undefined;
+  if (typeof s.snapshot_json === 'string') return { snapshot: JSON.parse(s.snapshot_json as string) as Json };
+  if (!s.patch) return undefined;
   return {
-    patch: (s.patch?.ops ?? []).map((o) => {
+    patch: s.patch.ops.map((o) => {
       const op: PatchOp = { op: o.op as PatchOp['op'], path: o.path };
       if (o.op !== 'remove') op.value = JSON.parse(o.value_json) as Json;
       return op;
@@ -54,10 +55,13 @@ export function updateToWire(u: Update): object {
     deadlines: u.deadlines.map((d) => ({ id: d.id, at_unix_ms: d.at })),
     outcome: u.outcome,
     seats: u.seats,
+    game_number: u.gameNumber,
+    ...(u.seat === null ? {} : { seat: u.seat }),
+    now_unix_ms: u.now,
   };
 }
 
-interface WireUpdate {
+export interface WireUpdate {
   version: number;
   phase: string;
   global?: WireScene | null;
@@ -67,6 +71,10 @@ interface WireUpdate {
   deadlines: { id: string; at_unix_ms: number }[];
   outcome?: { winners: number[]; draw: boolean } | null;
   seats: SeatInfo[];
+  game_number: number;
+  seat?: number | null;
+  _seat?: string; // proto-loader's presence marker for the optional field
+  now_unix_ms: number;
 }
 
 export function updateFromWire(w: WireUpdate): Update {
@@ -80,5 +88,8 @@ export function updateFromWire(w: WireUpdate): Update {
     deadlines: w.deadlines.map((d) => ({ id: d.id, at: d.at_unix_ms })),
     outcome: w.outcome ?? null,
     seats: w.seats,
+    gameNumber: w.game_number,
+    seat: w.seat ?? null,
+    now: w.now_unix_ms,
   };
 }
