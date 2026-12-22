@@ -48,6 +48,7 @@ export interface TableOptions {
   seats?: number;               // start automatically when this many have joined
   clock?: Clock;
   entropy?: (bytes: number) => string; // hex; tests inject a fixed one
+  onChange?: () => void;        // something worth saving has changed
 }
 
 export interface ActResult {
@@ -97,11 +98,32 @@ export interface Record_ {
   events: Event[];
 }
 
+// A table as plain JSON, to go on with after the host has been restarted. It
+// holds every secret and every seat token.
+export interface SavedTable {
+  format: 1;
+  id: string;
+  gameId: string;
+  gameVersion: string;
+  target: number;
+  seats: { name: string; token: string; requestId: string; open: boolean; left: boolean }[];
+  store: Store<unknown> | null;
+  seed: string;
+  seedSalt: string;
+  startedAt: number;
+  gameNumber: number;
+  version: number;
+  events: Event[];
+  at: number;
+}
+
 export class Table<S = Json> {
   readonly id: string;
   readonly game: Game<S>;
   readonly target: number;
   #clock: Clock;
+  #lag = 0; // time the host was down; the table's clock stood still
+  #onChange: () => void;
   #entropy: (bytes: number) => string;
   #seats: Seat[] = [];
   #store: Store<S> | null = null;
@@ -118,12 +140,58 @@ export class Table<S = Json> {
   constructor(game: Game<S>, opts: TableOptions = {}) {
     this.game = game;
     this.#clock = opts.clock ?? systemClock;
+    this.#onChange = opts.onChange ?? (() => {});
     this.#entropy = opts.entropy ?? ((n) => randomBytes(n).toString('hex'));
     this.id = opts.id ?? this.#entropy(8);
     this.target = opts.seats ?? game.maxSeats;
     if (this.target < game.minSeats || this.target > game.maxSeats) {
       throw new RangeError(`${game.id} takes ${game.minSeats}-${game.maxSeats} seats`);
     }
+  }
+
+  #now(): number {
+    return this.#clock.now() - this.#lag;
+  }
+
+  save(): SavedTable {
+    return structuredClone({
+      format: 1,
+      id: this.id,
+      gameId: this.game.id,
+      gameVersion: this.game.version,
+      target: this.target,
+      seats: this.#seats.map(({ name, token, requestId, open, left }) => ({ name, token, requestId, open, left })),
+      store: this.#store,
+      seed: this.#seed,
+      seedSalt: this.#seedSalt,
+      startedAt: this.#startedAt,
+      gameNumber: this.#gameNumber,
+      version: this.version,
+      events: this.#events,
+      at: this.#now(),
+    });
+  }
+
+  // Goes on where save() left off. Deadlines have as long to run as they had
+  // then, and players come back with the tokens they have.
+  static restore<S>(game: Game<S>, saved: SavedTable, opts: Omit<TableOptions, 'id' | 'seats'> = {}): Table<S> {
+    if (saved.format !== 1) throw new Error(`cannot read a saved table of format ${String(saved.format)}`);
+    if (saved.gameId !== game.id || saved.gameVersion !== game.version) {
+      throw new Error(`saved by ${saved.gameId} version ${saved.gameVersion}, this is ${game.id} version ${game.version}`);
+    }
+    const s = structuredClone(saved);
+    const t = new Table(game, { ...opts, id: s.id, seats: s.target });
+    t.#lag = t.#clock.now() - s.at;
+    t.#seats = s.seats.map((x) => ({ ...x, watchers: 0, since: t.#now() }));
+    t.#store = s.store as Store<S> | null;
+    t.#seed = s.seed;
+    t.#seedSalt = s.seedSalt;
+    t.#startedAt = s.startedAt;
+    t.#gameNumber = s.gameNumber;
+    t.#version = s.version;
+    t.#events = s.events;
+    t.#afterChange();
+    return t;
   }
 
   get phase(): Phase {
@@ -188,7 +256,7 @@ export class Table<S = Json> {
   }
 
   #newSeat(name: string, requestId: string): Seat {
-    return { name, token: this.#entropy(16), watchers: 0, since: this.#clock.now(), requestId, open: false, left: false };
+    return { name, token: this.#entropy(16), watchers: 0, since: this.#now(), requestId, open: false, left: false };
   }
 
   #takeOpenSeat(name: string, requestId: string): { seat: number; token: string } {
@@ -222,7 +290,7 @@ export class Table<S = Json> {
     const seats = this.#seats.filter((s) => !s.left);
     const seed = this.#entropy(16);
     const seedSalt = this.#entropy(16);
-    const startedAt = this.#clock.now();
+    const startedAt = this.#now();
     let store: Store<S>;
     try {
       store = createStore(this.game, seats.length, seed, seedSalt, startedAt, this.#gameNumber + 1, this.version + 1);
@@ -244,7 +312,7 @@ export class Table<S = Json> {
 
   #clear(caller: Seat | null): string | undefined {
     const others = this.#seats.filter((s) => s !== caller && !s.left);
-    const recent = others.find((s) => s.watchers > 0 || this.#clock.now() - s.since < CLEAR_AFTER_MS);
+    const recent = others.find((s) => s.watchers > 0 || this.#now() - s.since < CLEAR_AFTER_MS);
     if (recent) return `${recent.name} ${recent.watchers > 0 ? 'is still connected' : 'was here a moment ago'}`;
     for (const w of this.#watchers) if (w.seat && w.seat !== caller) this.#unseat(w);
     this.#version = this.version;
@@ -281,7 +349,7 @@ export class Table<S = Json> {
     if (expectedVersion && expectedVersion !== this.#store.version) {
       return { accepted: false, error: `stale: table is at version ${this.#store.version}`, version: this.#store.version };
     }
-    return this.#dispatch({ type: 'act', at: this.#clock.now(), seat, action, args });
+    return this.#dispatch({ type: 'act', at: this.#now(), seat, action, args });
   }
 
   #dispatch(event: Event): ActResult {
@@ -305,7 +373,7 @@ export class Table<S = Json> {
     if (store && !store.finished && !this.#closed) {
       for (const [id, at] of Object.entries(store.deadlines)) {
         // setTimeout takes at most 2^31 - 1 ms; a longer wait re-arms.
-        const delay = Math.min(Math.max(0, at - this.#clock.now()), 0x7fffffff);
+        const delay = Math.min(Math.max(0, at - this.#now()), 0x7fffffff);
         this.#timers.push(this.#clock.setTimer(() => this.#fire(id), delay));
       }
     }
@@ -326,11 +394,11 @@ export class Table<S = Json> {
     if (!store || !(id in store.deadlines)) return;
     const due = store.deadlines[id];
     // A timer may wake a few ms early, which counts as on time.
-    if (due - this.#clock.now() > 50) {
-      this.#timers.push(this.#clock.setTimer(() => this.#fire(id), Math.min(due - this.#clock.now(), 0x7fffffff)));
+    if (due - this.#now() > 50) {
+      this.#timers.push(this.#clock.setTimer(() => this.#fire(id), Math.min(due - this.#now(), 0x7fffffff)));
       return;
     }
-    const at = Math.max(this.#clock.now(), due);
+    const at = Math.max(this.#now(), due);
     const r = this.#dispatch({ type: 'expire', at, id });
     // A game that refuses its own deadline is broken. Do not re-arm here: the
     // deadline is already due, so that would spin. The next change retries it.
@@ -353,13 +421,14 @@ export class Table<S = Json> {
       if (!this.#watchers.delete(w)) return;
       if (w.seat) {
         w.seat.watchers--;
-        w.seat.since = this.#clock.now();
+        w.seat.since = this.#now();
       }
       this.#broadcast();
     };
   }
 
   #broadcast(): void {
+    this.#onChange();
     for (const w of this.#watchers) w.send(this.#updateFor(w));
   }
 
@@ -376,7 +445,7 @@ export class Table<S = Json> {
     const u: Update = {
       gameNumber: this.#gameNumber,
       seat,
-      now: this.#clock.now(),
+      now: this.#now(),
       version: this.version,
       phase: this.phase,
       commitments: [],
@@ -402,7 +471,9 @@ export class Table<S = Json> {
         u.commitments.push(c);
       }
     }
-    for (const [id, s] of Object.entries(store.secrets)) {
+    for (const [id, s] of [...Object.entries(store.secrets), ...Object.entries(store.parting)]) {
+      // Without its commitment an opened secret proves nothing.
+      if (!w.commitments.has(id)) continue;
       if ((s.revealed || (seat !== null && s.shown.includes(seat))) && !w.reveals.has(id)) {
         w.reveals.add(id);
         u.reveals.push({ id, salt: s.salt, value: s.value });

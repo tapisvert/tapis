@@ -132,3 +132,35 @@ test('hidden cards: unknown to all until shown, and lost from sight after a shuf
   for (let i = 0; i < 4; i++) table.act(a, 'turn', i);
   assert.deepEqual([...sees(1)].sort(), faces);
 });
+
+test('a card opened and dropped in one step is still opened to everybody', () => {
+  const game: Game<{ hand: string[] }> = {
+    id: 'play',
+    version: '1',
+    minSeats: 1,
+    maxSeats: 1,
+    setup: (ctx) => ({ hand: ctx.hide(['ant', 'bee']) }),
+    act(s, _i, ctx) {
+      const id = s.hand.shift() as string;
+      ctx.reveal(id);
+      ctx.forget(id);
+      return s;
+    },
+    globalScene: (s) => ({ hand: s.hand }),
+    outcome: () => null,
+  };
+  const table = new Table(game, { seats: 1 });
+  const token = table.join('a').token;
+  const v = new ViewTracker();
+  table.watch('', (u) => void v.apply(u));
+  const [first] = (v.view.global as { hand: string[] }).hand;
+  table.act(token, 'play', null);
+  assert.equal(v.view.revealed.get(first), 'ant', 'and its value was checked against the commitment');
+  assert.deepEqual(Object.keys(table.store?.secrets ?? {}).length, 2);
+  table.act(token, 'play', null);
+  assert.deepEqual(Object.keys(table.store?.parting ?? {}).length, 1);
+  // Somebody who comes later never had the commitment, and is told nothing.
+  const late = new ViewTracker();
+  table.watch('', (u) => void late.apply(u));
+  assert.equal(late.view.revealed.size, 0);
+});

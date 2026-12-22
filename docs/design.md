@@ -73,6 +73,24 @@ to be checkable afterwards.
   that the deck was shuffled fairly; for that, players would have to
   contribute to the seed.
 
+### Hidden cards, effects and questions
+
+`ctx.hide()` is commit-reveal for whole decks: it returns ids that stand for
+the cards everywhere in the state, and a face travels only as an opened secret.
+[`src/flow.ts`](../src/flow.ts) is an effect stack for games in which cards set
+off other cards and ask players on the way. It is a library over the game's
+own state, and a game that does not need it ignores it. What they are for, and
+what is still missing for a big co-operative card game, is in
+[deck-builder.md](deck-builder.md).
+
+### A table outlives its host process
+
+`table.save()` returns everything as JSON, tokens and secrets included, and
+`Table.restore()` goes on from there. The table has its own clock, which stands
+still while the host is down, so nobody runs out of time and the event log
+stays in order. `hostMain()` keeps the file in `~/.tapis`, readable by its
+owner only, and deletes it when the game ends.
+
 ### gRPC is the interface
 
 [`proto/tapis.proto`](../proto/tapis.proto) is the contract. It has four calls:
@@ -227,7 +245,8 @@ Each game forces one engine piece:
 4. Texas hold'em: three or more seats, phones beside a tablet, timers,
    reconnecting by seat token
 5. a deck-building co-op: cards no player has seen, coordination between local
-   scenes mid-turn, an effect stack
+   scenes mid-turn, an effect stack. The engine side is worked out in
+   [deck-builder.md](deck-builder.md) with a smaller game, lamplight
 
 ## Running
 

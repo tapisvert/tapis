@@ -11,5 +11,5 @@ export { Rng, type RngState } from './rng.ts';
 export { Host } from './server.ts';
 export { HOST_OPTIONS, hostMain, serveGame, type ServeOptions, terminalQr } from './run.ts';
 export { type Event, reduce, SEED_ID, type Store } from './store.ts';
-export { type Clock, type Phase, type Record_ as GameRecord, replay, type SeatInfo, systemClock, Table, type Update } from './table.ts';
+export { type Clock, type Phase, type Record_ as GameRecord, replay, type SavedTable, type SeatInfo, systemClock, Table, type Update } from './table.ts';
 export { type View, ViewTracker } from './view.ts';

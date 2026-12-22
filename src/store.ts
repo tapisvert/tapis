@@ -26,6 +26,9 @@ export interface Store<S = Json> {
   deadlines: Record<string, number>;
   secrets: Record<string, Secret>;
   retired: string[]; // ids of forgotten secrets
+  // Forgotten by the last event. If one was opened in that same event, whoever
+  // it was opened to still has to hear of it.
+  parting: Record<string, Secret>;
   hidden: number;  // how many ids hide() has given out
   outcome: Outcome | null;
 }
@@ -85,7 +88,7 @@ function makeContext(store: Store<unknown>, rng: Rng): Context {
     },
     secret: (id) => find(id).value,
     forget(id) {
-      find(id);
+      store.parting[id] = find(id);
       delete store.secrets[id];
       store.retired.push(id);
     },
@@ -131,6 +134,7 @@ export function createStore<S>(
     deadlines: {},
     secrets: { [SEED_ID]: newSecret(seedHex, seedSalt) },
     retired: [],
+    parting: {},
     hidden: 0,
     outcome: null,
   };
@@ -146,6 +150,7 @@ export function reduce<S>(game: Game<S>, prev: Store<S>, event: Event): Store<S>
   if (prev.finished) throw new GameError('game is over');
   const store = structuredClone(prev);
   store.now = Math.max(prev.now, event.at);
+  store.parting = {};
   const rng = new Rng(store.rng);
   const ctx = makeContext(store as Store<unknown>, rng);
   if (event.type === 'act') {

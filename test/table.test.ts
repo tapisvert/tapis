@@ -336,3 +336,37 @@ test('keepSeed: the seed and unopened secrets stay closed after the game', () =>
   assert.deepEqual([...v.view.commitments.keys()].sort(), ['secret', 'tapis.seed']);
   assert.equal(v.view.revealed.size, 0);
 });
+
+test('a saved table goes on after a restart: same seats, same secrets, same time left', () => {
+  const { clock, table, tokens } = seated(['a', 'b'], 2);
+  table.act(tokens[0], 'note', 'mine');
+  table.act(tokens[1], 'peek', null);
+  clock.advance(400);
+  const file = JSON.stringify(table.save());
+  const number = secret(table);
+  table.close();
+  // The host is down for an hour. The turn had 600 ms left, and still has.
+  clock.advance(3_600_000);
+  let changes = 0;
+  const again = Table.restore(guess, JSON.parse(file), { clock, onChange: () => changes++ });
+  assert.equal(again.phase, 'playing');
+  const a = new ViewTracker();
+  const b = new ViewTracker();
+  again.watch(tokens[0], (u) => void a.apply(u));
+  again.watch(tokens[1], (u) => void b.apply(u));
+  assert.deepEqual(a.view.local, { notes: ['mine'] });
+  assert.equal(b.view.revealed.get('secret'), number);
+  assert.equal(a.view.deadlines[0].at - a.view.now, 600);
+  clock.advance(599);
+  assert.equal((again.store?.game as { turn: number }).turn, 0);
+  clock.advance(1);
+  assert.equal((again.store?.game as { turn: number }).turn, 1);
+  const before = changes;
+  assert.equal(again.act(tokens[1], 'guess', number).accepted, true);
+  assert.ok(changes > before);
+  // The record runs across the interruption.
+  const record = again.record();
+  assert.deepEqual(record?.events.map((e) => e.type), ['act', 'act', 'expire', 'act']);
+  assert.deepEqual(replay(guess, record as never).game, again.store?.game);
+  assert.throws(() => Table.restore({ ...guess, version: '2' }, JSON.parse(file)), /version 1, this is guess version 2/);
+});

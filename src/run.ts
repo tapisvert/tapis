@@ -1,9 +1,13 @@
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
 import qrcode from 'qrcode-generator';
 import type { Game } from './game.ts';
+import type { Json } from './json.ts';
 import { lanAddresses, type WebGame } from './gateway.ts';
 import { Host } from './server.ts';
-import { Table } from './table.ts';
+import { type SavedTable, Table } from './table.ts';
 
 export interface ServeOptions {
   id: string;            // table id, also part of the addresses
@@ -12,6 +16,9 @@ export interface ServeOptions {
   bind?: string;         // default 0.0.0.0
   port?: number;         // gRPC, default 7474
   webPort?: number;      // browsers, default 8080
+  save?: string;         // file to keep the table in, so a restart goes on with it
+  resume?: SavedTable;   // the table to go on with
+  settings?: Json;       // kept in the file beside the table
   hostNames?: string[];  // public names, for a table behind a tunnel or a proxy
   print?: (line: string) => void;
 }
@@ -22,7 +29,11 @@ export async function serveGame<S>(game: Game<S>, o: ServeOptions): Promise<{ ho
   const print = o.print ?? console.log;
   const bind = o.bind ?? '0.0.0.0';
   const host = new Host();
-  const table = new Table(game, { id: o.id, seats: o.seats });
+  const keeper = o.save ? keep(o.save, o.settings ?? null) : null;
+  let open: Table<S> | null = null; // not yet while it is being restored
+  const onChange = () => open && keeper?.(open);
+  const table: Table<S> = o.resume ? Table.restore(game, o.resume, { onChange }) : new Table(game, { id: o.id, seats: o.seats, onChange });
+  open = table;
   host.add(table, o.web);
   const webPort = await host.listenWeb(o.webPort ?? 8080, bind, o.hostNames);
   const port = await host.listen(`${bind.includes(':') ? `[${bind}]` : bind}:${o.port ?? 7474}`);
@@ -40,6 +51,42 @@ export async function serveGame<S>(game: Game<S>, o: ServeOptions): Promise<{ ho
   }
   print(`\ngRPC clients: port ${port}, table "${o.id}". Stop with Ctrl-C.`);
   return { host, table, port, webPort };
+}
+
+interface SaveFile {
+  table: SavedTable;
+  settings: Json;
+}
+
+// Writes the table a moment after each change, whole or not at all.
+function keep(file: string, settings: Json): (t: Table<any>) => void {
+  let due: ReturnType<typeof setTimeout> | null = null;
+  return (t) => {
+    if (due) return;
+    due = setTimeout(() => {
+      due = null;
+      try {
+        if (t.phase !== 'playing') {
+          rmSync(file, { force: true });
+          return;
+        }
+        const content: SaveFile = { table: t.save(), settings };
+        writeFileSync(`${file}.new`, JSON.stringify(content), { mode: 0o600 });
+        renameSync(`${file}.new`, file);
+      } catch (e) {
+        console.error(`could not save the table: ${(e as Error).message}`);
+      }
+    }, 200);
+    due.unref();
+  };
+}
+
+function saved(file: string): SaveFile | null {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as SaveFile;
+  } catch {
+    return null;
+  }
 }
 
 // Two modules per character cell, dark on light whatever the terminal's
@@ -66,7 +113,8 @@ export function terminalQr(text: string): string {
 export const HOST_OPTIONS = `  --web-port N    port for browsers, default 8080
   --port N        port for gRPC clients, default 7474
   --bind ADDR     listen on one address only
-  --host-name H   a public name the page may be opened under, repeatable`;
+  --host-name H   a public name the page may be opened under, repeatable
+  --new           do not go on with a game that was interrupted`;
 
 // serveGame() with its options read from the command line. `extra` adds
 // options of the game's own; their values come back in `values`. A mistake
@@ -84,6 +132,7 @@ export async function hostMain<S>(
         'web-port': { type: 'string', default: '8080' },
         bind: { type: 'string', default: '0.0.0.0' },
         'host-name': { type: 'string', multiple: true, default: [] },
+        new: { type: 'boolean', default: false },
         help: { type: 'boolean', default: false },
         ...o.extra,
       },
@@ -98,14 +147,32 @@ export async function hostMain<S>(
       if (!Number.isInteger(n) || n < 0 || n > 65535) throw new Error(`--${name} needs a port number, not "${v[name]}"`);
       return n;
     };
-    const served = await serveGame(typeof game === 'function' ? game(v) : game, {
+    // A game that was going on when the host stopped goes on, with the settings
+    // it was started with.
+    const dir = process.env.TAPIS_HOME ?? join(homedir(), '.tapis');
+    const file = join(dir, `${o.id}.json`);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const old = v.new ? null : saved(file);
+    const own = Object.fromEntries(Object.keys(o.extra ?? {}).map((k) => [k, v[k]]));
+    const settings = { ...own, ...(old?.settings as object | undefined) };
+    const rules = typeof game === 'function' ? game({ ...v, ...settings }) : game;
+    let resume = old?.table;
+    if (resume && resume.gameVersion !== rules.version) {
+      console.log(`Not going on with the interrupted game: it was played with version ${resume.gameVersion} of the rules.`);
+      resume = undefined;
+    }
+    const served = await serveGame(rules, {
       id: o.id,
       web: o.web,
+      save: file,
+      settings: settings as Json,
+      resume,
       port: port('port'),
       webPort: port('web-port'),
       bind: v.bind,
       hostNames: v['host-name'],
     });
+    if (resume) console.log(`\nGoing on with the game of ${resume.seats.map((s) => s.name).join(', ')}. To start afresh, stop and add --new.`);
     return { ...served, values: v };
   } catch (e) {
     const err = e as NodeJS.ErrnoException & { port?: number };
