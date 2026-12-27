@@ -128,7 +128,13 @@ A table starts when its target seat count has joined, or earlier when a seated
 player sends `tapis.start` with at least `minSeats` present. After a game the
 same action starts the next one with the same seats: `ctx.gameNumber` counts
 them, so a game can rotate who begins, and each has its own seed and record.
-Between games a player gives up a seat with `tapis.leave`. During a game a
+A game may name
+`options`, such as how hard it is; any player chooses among them with
+`tapis.option`, and `setup()` reads them from `ctx.options`. `tapis.lobby` goes
+from a finished game back to the lobby, where everybody still has their seat,
+others can sit down and the options can be changed. Every player may start,
+choose and go back: they sit in one room, and the host's owner is no better
+placed to decide. Between games a player gives up a seat with `tapis.leave`. During a game a
 seat whose player has disconnected can be opened with `tapis.open`, and the
 next person to join takes it over, hand included; the old token works until
 somebody does. A player whose device has lost the token claims the seat instead

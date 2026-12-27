@@ -131,7 +131,7 @@ test('the secret is committed at start, revealed at the end, and the game replay
 
 test('a forged reveal fails the client-side check', () => {
   const v = new ViewTracker();
-  const base = { version: 1, phase: 'playing' as const, deadlines: [], outcome: null, seats: [], gameNumber: 1, seat: null, claim: null, tableScreens: 0, now: 0 };
+  const base = { version: 1, phase: 'playing' as const, deadlines: [], outcome: null, seats: [], gameNumber: 1, seat: null, claim: null, tableScreens: 0, options: {}, now: 0 };
   v.apply({ ...base, commitments: [{ id: 's', hash: '00'.repeat(32) }], reveals: [] });
   assert.throws(() => v.apply({ ...base, commitments: [], reveals: [{ id: 's', salt: '00', value: 1 }] }), /does not match/);
 });
@@ -465,4 +465,80 @@ test('everybody is told whether a screen for all of them is there, and it has no
   table.watch('', () => {});
   leave();
   assert.deepEqual(seen, [0, 1, 1, 0]);
+});
+
+const levels: typeof guess = {
+  ...guess,
+  options: [{ id: 'level', title: 'How hard', choices: [{ value: 'easy', title: 'Easy' }, { value: 'hard', title: 'Hard' }] }],
+  setup(ctx) {
+    const s = guess.setup(ctx);
+    s.notes[0].push(ctx.options.level);
+    return s;
+  },
+};
+
+test('back to the lobby: seats stay, the next game takes what was chosen there, and its record knows it', () => {
+  let i = 0;
+  const table = new Table(levels, { id: 't', seats: 3, clock: new FakeClock(), entropy: (n) => (i++).toString(16).padStart(n * 2, '0') });
+  const [a, b] = ['Ann', 'Bob'].map((n) => table.join(n).token);
+  const seen = new ViewTracker();
+  table.watch(a, (u) => seen.apply(u));
+  const ok = (r: { accepted: boolean; error?: string }) => assert.ok(r.accepted, r.error);
+  const no = (r: { accepted: boolean; error?: string }, why: RegExp) => assert.match((assert.equal(r.accepted, false), r.error as string), why);
+  assert.deepEqual(seen.view.options, { level: 'easy' });
+  no(table.act('', 'tapis.option', { id: 'level', value: 'hard' }), /unknown seat/);
+  no(table.act(b, 'tapis.option', { id: 'level', value: 'impossible' }), /no such option/);
+  no(table.act(b, 'tapis.option', { id: '__proto__', value: 'x' }), /no such option/);
+  ok(table.act(a, 'tapis.start', { phase: 'waiting', options: { level: 'easy' } }));
+  no(table.act(b, 'tapis.lobby', null), /still running/);
+  no(table.act(b, 'tapis.option', { id: 'level', value: 'hard' }), /still running/);
+  ok(table.act(a, 'guess', secret(table)));
+  const first = table.record();
+  assert.deepEqual(first?.options, { level: 'easy' });
+
+  // Bob walks away after the game, Cat has sat down, and Ann goes back.
+  ok(table.act(b, 'tapis.leave', null));
+  const c = table.join('Cat').token;
+  no(table.act('', 'tapis.lobby', null), /unknown seat/);
+  ok(table.act(a, 'tapis.lobby', null));
+  ok(table.act(c, 'tapis.lobby', null)); // both tapped it
+  assert.equal(table.phase, 'waiting');
+  assert.deepEqual(table.seats().map((s) => s.name), ['Ann', 'Cat']);
+  no(table.act(c, 'tapis.start', { phase: 'finished' }), /stale/); // "Play again" from the old page
+  ok(table.act(c, 'tapis.option', { id: 'level', value: 'hard' }));
+  assert.deepEqual(seen.view.options, { level: 'hard' });
+  no(table.act(a, 'tapis.start', { phase: 'waiting', options: { level: 'easy' } }), /stale/);
+  const version = table.version;
+  // A table that is full waits all the same, since there is something to choose.
+  table.join('Dan');
+  assert.equal(table.phase, 'waiting');
+  ok(table.act(a, 'tapis.start', { phase: 'waiting', options: { level: 'hard' } }));
+  assert.ok(table.version > version);
+  assert.equal(seen.view.gameNumber, 2);
+  assert.deepEqual((seen.view.local as { notes: string[] }).notes, ['hard']);
+
+  // What was chosen survives a restart of the host, and a replay.
+  const again = Table.restore(levels, JSON.parse(JSON.stringify(table.save())), { clock: new FakeClock() });
+  ok(again.act(a, 'guess', secret(again)));
+  const rec = again.record();
+  assert.deepEqual(rec?.options, { level: 'hard' });
+  assert.deepEqual((replay(levels, rec as never).game as { notes: string[][] }).notes[0], ['hard']);
+  assert.deepEqual((replay(levels, first as never).game as { notes: string[][] }).notes[0], ['easy']);
+});
+
+test('a page that is behind means a person, and never removes or becomes whoever has that number now', () => {
+  const { table, tokens } = seated(['Ann', 'Bob', 'Cat']);
+  const [a, b] = tokens;
+  const no = (r: { accepted: boolean; error?: string }) => assert.match(r.error ?? 'it went through', /^stale/);
+  assert.ok(table.act(a, 'guess', secret(table)).accepted);
+  assert.ok(table.act(a, 'tapis.leave', null).accepted);
+  assert.ok(table.act(b, 'tapis.lobby', null).accepted);
+  const names = () => table.seats().map((s) => s.name);
+  assert.deepEqual(names(), ['Bob', 'Cat']);
+  no(table.act(b, 'tapis.open', { seat: 1, name: 'Bob', phase: 'finished' }));
+  no(table.act(b, 'tapis.open', { seat: 1, name: 'Cat', phase: 'playing' }));
+  assert.throws(() => table.claim(1, 'Bob'), /seats have changed/);
+  assert.deepEqual(names(), ['Bob', 'Cat']);
+  assert.ok(table.act(b, 'tapis.open', { seat: 1, name: 'Cat', phase: 'waiting' }).accepted);
+  assert.deepEqual(names(), ['Bob']);
 });

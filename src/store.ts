@@ -22,6 +22,7 @@ export interface Store<S = Json> {
   now: number;
   seats: number;
   gameNumber: number;
+  options: Record<string, string>;
   game: S;
   rng: RngState;
   deadlines: Record<string, number>;
@@ -68,6 +69,7 @@ function makeContext(store: Store<unknown>, rng: Rng): Context {
   return {
     seats: store.seats,
     gameNumber: store.gameNumber,
+    options: store.options,
     now: store.now,
     rng,
     setDeadline(id, inMs) {
@@ -118,6 +120,10 @@ function settle<S>(game: Game<S>, store: Store<S>): Store<S> {
   return store;
 }
 
+export function presets(game: Game<any>): Record<string, string> {
+  return Object.fromEntries((game.options ?? []).map((o) => [o.id, o.preset ?? o.choices[0].value]));
+}
+
 export function createStore<S>(
   game: Game<S>,
   seats: number,
@@ -126,6 +132,7 @@ export function createStore<S>(
   at: number,
   gameNumber = 1,
   version = 1,
+  options: Record<string, string> = presets(game),
 ): Store<S> {
   if (seats < game.minSeats || seats > game.maxSeats) throw new RangeError(`${game.id} seats ${game.minSeats}-${game.maxSeats}`);
   const store: Store<unknown> = {
@@ -134,6 +141,7 @@ export function createStore<S>(
     now: at,
     seats,
     gameNumber,
+    options: { ...options },
     game: null,
     rng: seedState(seedHex),
     deadlines: {},

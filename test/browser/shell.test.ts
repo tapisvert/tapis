@@ -28,9 +28,9 @@ after(() => browser.close());
 
 const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
 
-async function setup(seats: number) {
+async function setup(seats: number, rules = game) {
   const host = new Host();
-  const table = new Table(game, { id: 'guess', seats });
+  const table = new Table(rules, { id: 'guess', seats });
   host.add(table, { title: 'Guess', module: new URL('./guess-web.ts', import.meta.url) });
   const port = await host.listenWeb(0, '127.0.0.1');
   const errors: string[] = [];
@@ -394,6 +394,88 @@ test('a module that does not arrive: the page says so and loads again until it d
     await page.waitForSelector('.join', { timeout: 15_000 });
     assert.ok(lost === 3 && down >= 2, `${lost} ${down}`);
     assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+  } finally {
+    await t.close();
+  }
+});
+
+test('from the end of a game back to the lobby, where the next one is chosen', async () => {
+  const t = await setup(3, {
+    ...game,
+    options: [{ id: 'level', title: 'How hard', choices: [{ value: 'easy', title: 'Easy', text: 'for a start' }, { value: 'hard', title: 'Hard' }] }],
+  });
+  try {
+    const [a, b, big] = [await t.phone(), await t.phone(), await t.phone()];
+    await big.goto(`http://127.0.0.1:${t.port}/t/guess/table`);
+    await big.waitForSelector('.option >> text=Easy');
+    await t.join(a, 'Ann');
+    await t.join(b, 'Bob');
+    await a.tap('text="Start with 2 players"');
+    await b.waitForSelector('.guess');
+    await a.fill('.guess input', String(secret(t.table)));
+    await a.tap('.guess button');
+    await b.waitForSelector('text=Ann wins');
+    // Bob goes back, and Ann's screen goes with him.
+    await b.tap('text=Back to the lobby');
+    await a.waitForSelector('text=You are in');
+    await big.waitForSelector('text=Scan to play');
+    assert.equal(await a.locator('.invite').isVisible(), false, 'the code is on the big screen');
+    const c = await t.phone();
+    await t.join(c, 'Cat');
+    await c.tap('[role=radio] >> text="Hard"');
+    await a.waitForSelector('[aria-checked=true] >> text="Hard"');
+    await big.waitForSelector('.option >> text="Hard"');
+    assert.equal(await big.locator('.option button').count(), 0);
+    assert.equal(t.table.phase, 'waiting', 'three of three, and it waits');
+    await a.tap('text="Start with 3 players"');
+    await c.waitForSelector('.guess');
+    assert.deepEqual(t.table.store?.options, { level: 'hard' });
+  } finally {
+    await t.close();
+  }
+});
+
+test('two seats, back in the lobby: the table is full and can still be started', async () => {
+  const t = await setup(2);
+  try {
+    const [a, b] = [await t.phone(), await t.phone()];
+    await t.join(a, 'Ann');
+    await t.join(b, 'Bob');
+    await a.fill('.guess input', String(secret(t.table)));
+    await a.tap('.guess button');
+    await a.tap('text=Back to the lobby');
+    await b.tap('text="Start with 2 players"');
+    await a.waitForSelector('.log:empty', { state: 'attached' });
+  } finally {
+    await t.close();
+  }
+});
+
+test('a full lobby offers no seat to a newcomer, and a tap on an option outlives somebody joining', async () => {
+  const t = await setup(2, { ...game, options: [{ id: 'level', title: 'How hard', choices: [{ value: 'easy', title: 'Easy' }, { value: 'hard', title: 'Hard' }] }] });
+  try {
+    const [a, big, late] = [await t.phone(), await t.phone(), await t.phone()];
+    await big.goto(`http://127.0.0.1:${t.port}/t/guess/table`);
+    await t.join(a, 'Ann');
+    const box = await a.locator('[role=radio] >> text="Hard"').boundingBox();
+    assert.ok(box);
+    await a.mouse.move(box.x + 5, box.y + 5);
+    await a.mouse.down();
+    t.table.join('Bob');
+    await late.waitForSelector('text=The table is full');
+    await a.mouse.up();
+    await big.waitForSelector('.option >> text="Hard"');
+    await big.waitForSelector('text=Everybody is here');
+    assert.deepEqual(await Promise.all(['.join input', '.join > button >> nth=0', '.afresh'].map((s) => late.locator(s).isVisible())), [false, false, false]);
+    // Two taps on Start at the same moment: nobody is told off.
+    await a.evaluate(() => {
+      const b = document.querySelector('.start') as HTMLButtonElement;
+      b.click();
+      b.click();
+    });
+    await a.waitForSelector('.guess');
+    await a.waitForTimeout(200);
+    assert.equal(await a.locator('.toast').count(), 0);
   } finally {
     await t.close();
   }

@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { ADMIT_ACTION, CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from './actions.ts';
+import { ADMIT_ACTION, CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, LOBBY_ACTION, OPEN_ACTION, OPTION_ACTION, START_ACTION } from './actions.ts';
 import { type PatchOp, diff } from './diff.ts';
 import { type Game, GameError, type Outcome } from './game.ts';
-import type { Json } from './json.ts';
-import { type Event, type Store, commitmentsOf, createStore, reduce } from './store.ts';
+import { canonicalJson, type Json } from './json.ts';
+import { type Event, type Store, commitmentsOf, createStore, presets, reduce } from './store.ts';
 
 export type Phase = 'waiting' | 'playing' | 'finished';
 export type Scene = { snapshot: Json } | { patch: PatchOp[] };
@@ -33,6 +33,7 @@ export interface Update {
   outcome: Outcome | null;
   seats: SeatInfo[];
   tableScreens: number;
+  options: Record<string, string>; // chosen for the next game, or for the one going on
 }
 
 export interface Clock {
@@ -108,6 +109,7 @@ export interface Record_ {
   seed: string;
   seedSalt: string;
   startedAt: number;
+  options?: Record<string, string>;
   events: Event[];
 }
 
@@ -126,6 +128,7 @@ export interface SavedTable {
   startedAt: number;
   gameNumber: number;
   version: number;
+  options?: Record<string, string>;
   events: Event[];
   at: number;
 }
@@ -145,6 +148,7 @@ export class Table<S = Json> {
   #startedAt = 0;
   #gameNumber = 0;
   #version = 0; // survives a cleared table, so versions never repeat
+  #options: Record<string, string>;
   #events: Event[] = [];
   #watchers = new Set<Watcher>();
   #timers: unknown[] = [];
@@ -155,6 +159,7 @@ export class Table<S = Json> {
 
   constructor(game: Game<S>, opts: TableOptions = {}) {
     this.game = game;
+    this.#options = presets(game);
     this.#clock = opts.clock ?? systemClock;
     this.#onChange = opts.onChange ?? (() => {});
     this.#entropy = opts.entropy ?? ((n) => randomBytes(n).toString('hex'));
@@ -183,6 +188,7 @@ export class Table<S = Json> {
       startedAt: this.#startedAt,
       gameNumber: this.#gameNumber,
       version: this.version,
+      options: this.#options,
       events: this.#events,
       at: this.#now(),
     });
@@ -200,11 +206,13 @@ export class Table<S = Json> {
     t.#lag = t.#clock.now() - s.at;
     t.#seats = s.seats.map((x) => ({ ...x, moved: !!x.moved, claim: null, watchers: 0, since: t.#now() }));
     t.#store = s.store as Store<S> | null;
+    if (t.#store) t.#store.options ??= presets(game); // saved before there were any
     t.#seed = s.seed;
     t.#seedSalt = s.seedSalt;
     t.#startedAt = s.startedAt;
     t.#gameNumber = s.gameNumber;
     t.#version = s.version;
+    Object.assign(t.#options, s.options);
     t.#events = s.events;
     t.#afterChange();
     return t;
@@ -239,6 +247,7 @@ export class Table<S = Json> {
       seed: this.#seed,
       seedSalt: this.#seedSalt,
       startedAt: this.#startedAt,
+      options: { ...(this.#store as Store<S>).options },
       events: structuredClone(this.#events),
     };
   }
@@ -267,7 +276,7 @@ export class Table<S = Json> {
     const seat = this.#seats.length;
     const fresh = this.#newSeat(name || `seat ${seat}`, requestId);
     this.#seats.push(fresh);
-    if (this.phase === 'waiting' && this.#seats.length === this.target) this.#start();
+    if (this.phase === 'waiting' && this.#seats.length === this.target && !this.game.options?.length) this.#start();
     else this.#broadcast();
     return { seat, token: fresh.token };
   }
@@ -281,9 +290,11 @@ export class Table<S = Json> {
   // belongs to an address. The seat has to be empty. If others are at the table
   // one of them has to say yes, since whoever sits there sees that hand; until
   // then the token only watches.
-  claim(seat: number): { seat: number; token: string; waiting: boolean } {
+  // The name says who the caller meant, since seats close up between games.
+  claim(seat: number, name = ''): { seat: number; token: string; waiting: boolean } {
     const s = this.#seats[seat];
     if (!Number.isInteger(seat) || !s || s.left) throw new GameError('no such seat');
+    if (name && name !== s.name) throw new GameError('the seats have changed; look again');
     if (s.watchers > 0) throw new GameError(`${s.name} is still connected`);
     if (s.claim?.watchers) throw new GameError(`somebody is already asking for the seat of ${s.name}`);
     const claim: Claim = { token: this.#entropy(16), watchers: 0 };
@@ -360,7 +371,7 @@ export class Table<S = Json> {
     const startedAt = this.#now();
     let store: Store<S>;
     try {
-      store = createStore(this.game, seats.length, seed, seedSalt, startedAt, this.#gameNumber + 1, this.version + 1);
+      store = createStore(this.game, seats.length, seed, seedSalt, startedAt, this.#gameNumber + 1, this.version + 1, this.#options);
     } catch (e) {
       // A bug in the game. The table stays as it was.
       console.error(e);
@@ -378,6 +389,24 @@ export class Table<S = Json> {
     this.#afterChange();
   }
 
+  // Whoever has walked away is gone now, and the seats close up.
+  #lobby(): void {
+    this.#version = this.version;
+    this.#store = null;
+    this.#seats = this.#seats.filter((s) => !s.left);
+    for (const s of this.#seats) s.moved = false;
+    this.#afterChange();
+  }
+
+  #choose(args: Json): string | undefined {
+    const a = args as { id?: string; value?: string } | null;
+    const option = this.game.options?.find((o) => o.id === a?.id);
+    const choice = option?.choices.find((c) => c.value === a?.value);
+    if (!option || !choice) return 'no such option';
+    this.#options[option.id] = choice.value;
+    this.#broadcast();
+  }
+
   #clear(caller: Seat | null): string | undefined {
     const others = this.#seats.filter((s) => s !== caller && !s.left);
     const recent = others.find((s) => s.watchers > 0 || this.#now() - s.since < CLEAR_AFTER_MS);
@@ -387,6 +416,7 @@ export class Table<S = Json> {
     this.#version = this.version;
     this.#store = null;
     this.#seats = caller ? [caller] : [];
+    this.#options = presets(this.game);
     this.#afterChange();
   }
 
@@ -404,17 +434,32 @@ export class Table<S = Json> {
     if (action === START_ACTION) {
       if (this.phase === 'playing') return refuse('already started');
       if (this.#seats.filter((s) => !s.left).length < this.game.minSeats) return refuse('not enough players');
+      const seen = args as { phase?: string; options?: Json } | null;
+      if (seen?.phase !== undefined && seen.phase !== this.phase) return refuse('stale: somebody was faster');
+      if (seen?.options !== undefined && canonicalJson(seen.options) !== canonicalJson(this.#options)) return refuse('stale: somebody has just chosen something else');
       return done(this.#start());
+    }
+    if (action === LOBBY_ACTION) {
+      if (this.phase === 'playing') return refuse('the game is still running');
+      if (this.phase === 'finished') this.#lobby();
+      return done();
+    }
+    if (action === OPTION_ACTION) {
+      if (this.phase === 'playing') return refuse('the game is still running');
+      return done(this.#choose(args));
     }
     if (action === LEAVE_ACTION) {
       if (this.phase === 'playing') return refuse('the game is still running');
       return done(this.#leave(seat));
     }
     if (action === OPEN_ACTION) {
-      const target = this.#seats[args as number];
-      if (!Number.isInteger(args) || !target) return refuse('no such seat');
+      const a = (typeof args === 'number' ? { seat: args } : args) as { seat?: number; name?: string; phase?: string } | null;
+      const n = a?.seat as number;
+      const target = this.#seats[n];
+      if (!Number.isInteger(n) || !target) return refuse('no such seat');
+      if ((a?.name ?? target.name) !== target.name || (a?.phase ?? this.phase) !== this.phase) return refuse('stale: the seats have changed');
       if (target.watchers > 0) return refuse(`${target.name} is still connected`);
-      if (this.phase !== 'playing') return done(this.#leave(args as number));
+      if (this.phase !== 'playing') return done(this.#leave(n));
       target.open = true;
       this.#broadcast();
       return done();
@@ -553,6 +598,7 @@ export class Table<S = Json> {
       outcome: store?.outcome ?? null,
       seats: this.seats(),
       tableScreens: [...this.#watchers].filter((x) => x.tableScreen).length,
+      options: { ...(this.phase === 'playing' ? (store as Store<S>).options : this.#options) },
     };
     if (!store) return u;
     const scene = (prev: Json | undefined, next: Json): [Scene | undefined, Json] => {
@@ -600,7 +646,7 @@ export class Table<S = Json> {
 // Re-runs a finished game from its record. Throws if any recorded event is
 // rejected, which is what a cheating server would produce.
 export function replay<S>(game: Game<S>, rec: Record_): Store<S> {
-  let store = createStore(game, rec.seats, rec.seed, rec.seedSalt, rec.startedAt, rec.gameNumber);
+  let store = createStore(game, rec.seats, rec.seed, rec.seedSalt, rec.startedAt, rec.gameNumber, 1, { ...presets(game), ...rec.options });
   for (const e of rec.events) store = reduce(game, store, e);
   return store;
 }

@@ -88,8 +88,8 @@ export class WebClient {
 
   // Ask for a seat back whose token is lost. True when somebody at the table
   // has to say yes first; the seat then arrives with a later view.
-  async claim(seat: number): Promise<boolean> {
-    const r = await this.#call({ join: { table_id: this.#o.tableId, claim_seat: seat } });
+  async claim(seat: number, name: string): Promise<boolean> {
+    const r = await this.#call({ join: { table_id: this.#o.tableId, claim_seat: seat, claim_name: name } });
     this.#token = r.join.seat_token;
     this.#unsaved = true;
     this.#watch();

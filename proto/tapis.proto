@@ -24,8 +24,12 @@ service Table {
 
   // Submit an action for a seat. Names starting with "tapis." belong to the
   // engine: tapis.start (start the first or the next game with whoever is
-  // seated), tapis.leave (give up the caller's seat, not during a game),
-  // tapis.open (args: a seat number; let somebody take over the seat of a
+  // seated; optional args {"phase", "options"} as the caller saw them, refused
+  // if they have changed), tapis.lobby (from a finished game back to the lobby,
+  // with everybody still seated), tapis.option (args: {"id", "value"}; choose
+  // an option for the next game), tapis.leave (give up the caller's seat, not during a game),
+  // tapis.open (args: {"seat", "name", "phase"} as the caller saw
+  // them, or just the number; let somebody take over the seat of a
   // player who has disconnected, or drop it between games), tapis.admit (args:
   // {"seat": n, "name": its player, "yes": true or false}; answer somebody who claims that seat)
   // and tapis.clear (empty a table whose other players are all gone; the only
@@ -57,6 +61,9 @@ message TableInfo {
   int32 max_seats = 5;
   repeated SeatInfo seats = 6;
   Phase phase = 7;
+  // What can be chosen before a game: [{"id", "title", "choices": [{"value",
+  // "title", "text"}]}], empty for most games.
+  string options_json = 8;
 }
 
 enum Phase {
@@ -77,6 +84,7 @@ message JoinRequest {
   // Set to take back a seat whose token is lost. It has to be empty, and the
   // other fields are ignored. See JoinReply.waiting.
   optional int32 claim_seat = 5;
+  string claim_name = 6;   // whose seat it was, refused if somebody else has that number now
 }
 
 message JoinReply {
@@ -155,6 +163,7 @@ message Update {
   int64 now_unix_ms = 12;              // host clock when sent; deadlines are on this clock
   optional int32 claim = 13;           // the seat this watcher has asked for, until it is answered
   int32 table_screens = 14;            // how many screens everybody can see are connected
+  string options_json = 15;            // {option id: chosen value}
 }
 
 message ActRequest {

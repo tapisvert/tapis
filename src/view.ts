@@ -17,6 +17,7 @@ export interface View {
   deadlines: { id: string; at: number }[];
   outcome: Outcome | null;
   tableScreens: number; // connected screens that everybody at the table sees
+  options: Record<string, string>; // by the option's id, see Game.options
   commitments: Map<string, string>;
   revealed: Map<string, Json>;
 }
@@ -38,6 +39,7 @@ export class ViewTracker {
     deadlines: [],
     outcome: null,
     tableScreens: 0,
+    options: {},
     commitments: new Map(),
     revealed: new Map(),
   };
@@ -64,6 +66,7 @@ export class ViewTracker {
     v.deadlines = u.deadlines;
     v.outcome = u.outcome;
     v.tableScreens = u.tableScreens;
+    v.options = u.options;
     for (const c of u.commitments) {
       const known = v.commitments.get(c.id);
       if (known && known !== c.hash) throw new Error(`commitment ${c.id} changed`);

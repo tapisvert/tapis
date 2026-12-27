@@ -43,6 +43,7 @@ export class TableService {
       max_seats: t.target,
       seats: t.seats(),
       phase: phaseToWire(t.phase),
+      options_json: JSON.stringify(t.game.options ?? []),
     };
   }
 
@@ -50,7 +51,7 @@ export class TableService {
     const t = this.#table(req);
     try {
       if (typeof req.claim_seat === 'number') {
-        const c = t.claim(req.claim_seat);
+        const c = t.claim(req.claim_seat, text(req.claim_name));
         return { seat: c.seat, seat_token: c.token, waiting: c.waiting };
       }
       const r = t.join(text(req.name).trim().slice(0, 40), text(req.seat_token), text(req.request_id));

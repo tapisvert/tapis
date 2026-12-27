@@ -60,6 +60,9 @@ h1 { font-size: 1.5rem; } h2 { font-size: 1.2rem; }
 .result strong { font-size: 1.15rem; }
 .strip { flex: none; background: var(--red); color: #fff; padding: 6px 12px; text-align: center; font-weight: 600; }
 .strip a { color: inherit; font-weight: 700; }
+.option { display: grid; gap: 8px; } .options:empty { display: none; }
+.option button { display: grid; justify-items: start; text-align: left; gap: 0; padding: 8px 14px; line-height: 1.25; } .option small { font-weight: 400; opacity: .85; }
+.screen-table .option { font-size: 1.5rem; grid-template-columns: auto auto; justify-content: center; } .screen-table .option small { display: block; font-size: 1.1rem; }
 .claims { display: grid; gap: 8px; }
 .door { position: fixed; z-index: 15; left: 50%; top: calc(60px + env(safe-area-inset-top)); transform: translateX(-50%); width: min(420px, calc(100vw - 24px)); }
 .door > div { display: grid; gap: 10px; background: var(--felt); border: 2px solid var(--gold); border-radius: 14px; padding: 12px 14px; box-shadow: 0 6px 24px #0008; }

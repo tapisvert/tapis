@@ -311,6 +311,7 @@ export class Gateway {
       title: game.title,
       minSeats: this.#service.tables.get(id)?.game.minSeats,
       maxSeats: this.#service.tables.get(id)?.target,
+      options: this.#service.tables.get(id)?.game.options ?? [],
       screen: table ? 'table' : 'player',
       // "/" leads to the only table, and is easier to type.
       // Where else the table may be found once this address has stopped working.

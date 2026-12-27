@@ -11,6 +11,7 @@ export interface Outcome {
 export interface Context {
   readonly seats: number;
   readonly gameNumber: number; // 1 for the first game at this table, then counting up; use it to rotate who starts
+  readonly options: Readonly<Record<string, string>>; // what was chosen, by the option's id
   readonly now: number;      // ms, the time of the event being reduced
   readonly rng: Rng;
   setDeadline(id: string, inMs: number): void;
@@ -38,6 +39,15 @@ export interface Context {
   shuffle(ids: string[]): string[];
 }
 
+// Something the players choose in the lobby, before a game. The first choice
+// counts until somebody takes another, unless `preset` names one.
+export interface Option {
+  id: string;
+  title: string;
+  choices: { value: string; title: string; text?: string }[];
+  preset?: string;
+}
+
 export interface ActInput {
   seat: number;
   action: string;
@@ -52,6 +62,8 @@ export interface Game<S = Json> {
   version: string;
   minSeats: number;
   maxSeats: number;
+  // With options a full table waits in the lobby until somebody starts it.
+  options?: Option[];
   // Normally the seed is opened when the game ends, so everybody can replay it
   // and check the host. That also opens every secret the game never opened. Set
   // this when those have to stay hidden, like a folded poker hand.

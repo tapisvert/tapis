@@ -1,9 +1,9 @@
-export { ADMIT_ACTION, CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from './actions.ts';
+export { ADMIT_ACTION, CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, LOBBY_ACTION, OPEN_ACTION, OPTION_ACTION, START_ACTION } from './actions.ts';
 export { TapisClient } from './client.ts';
 export { commitmentHash, verifyReveal } from './commit.ts';
 export { applyPatch, diff, type PatchOp } from './diff.ts';
 export * as flow from './flow.ts';
-export { type ActInput, type Context, type Game, GameError, type Outcome } from './game.ts';
+export { type ActInput, type Context, type Game, GameError, type Option, type Outcome } from './game.ts';
 export { lanAddresses, type WebGame } from './gateway.ts';
 export { canonicalJson, type Json } from './json.ts';
 export { PROTO_PATH } from './proto.ts';

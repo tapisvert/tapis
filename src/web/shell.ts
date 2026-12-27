@@ -1,4 +1,5 @@
-import { ADMIT_ACTION, CLEAR_ACTION, LEAVE_ACTION, OPEN_ACTION, START_ACTION } from '../actions.ts';
+import { ADMIT_ACTION, CLEAR_ACTION, LEAVE_ACTION, LOBBY_ACTION, OPEN_ACTION, OPTION_ACTION, START_ACTION } from '../actions.ts';
+import type { Option } from '../game.ts';
 import type { Json } from '../json.ts';
 import type { SeatInfo } from '../table.ts';
 import type { View } from '../view.ts';
@@ -50,6 +51,7 @@ interface Config {
   otherOrigins: string[];
   minSeats: number;
   maxSeats: number;
+  options: Option[];
 }
 
 export function seatName(view: View, seat: number): string {
@@ -334,9 +336,11 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
   }
 
   function freeSeat(s: SeatInfo, v: View): void {
+    // The view goes on while the question is open.
+    const { phase } = v;
     const question =
       v.phase === 'playing' ? `Let somebody else take over from ${s.name}? They will see what ${s.name} sees.` : `Remove ${s.name} from the table?`;
-    if (confirm(question)) void act(OPEN_ACTION, s.seat);
+    if (confirm(question)) void act(OPEN_ACTION, { seat: s.seat, name: s.name, phase });
   }
 
   // For a player this device does not know, or does not know any more.
@@ -349,7 +353,7 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
 
   async function claim(s: SeatInfo): Promise<void> {
     await attempt(async () => {
-      if (!(await client.claim(s.seat))) say(`Welcome back, ${s.name}.`);
+      if (!(await client.claim(s.seat, s.name))) say(`Welcome back, ${s.name}.`);
     });
     if (view) render(view);
   }
@@ -424,6 +428,42 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     return form;
   }
 
+  // What the next game will be like. Any player may change it, and all see it.
+  function optionList(v: View): HTMLElement[] {
+    return config.options.map((o) =>
+      el(
+        'div',
+        { class: 'option', role: 'radiogroup', 'aria-label': o.title },
+        el('strong', {}, o.title),
+        ...o.choices
+          .filter((c) => !isTable || v.options[o.id] === c.value)
+          .map((c) => {
+            const on = v.options[o.id] === c.value;
+            const words = [el('b', {}, c.title), c.text ? el('small', {}, c.text) : null];
+            if (isTable) return el('span', {}, ...words);
+            return el('button', { type: 'button', role: 'radio', 'data-value': `${o.id} ${c.value}`, 'aria-checked': String(on), class: on ? 'on' : 'quiet', onclick: () => void act(OPTION_ACTION, { id: o.id, value: c.value }) }, ...words);
+          }),
+      ),
+    );
+  }
+  // The buttons stay, or a tap would be lost when somebody joins in the middle of it.
+  function showOptions(box: Element, v: View): void {
+    if (isTable || !box.childElementCount) return box.replaceChildren(...optionList(v));
+    for (const b of box.querySelectorAll<HTMLElement>('[data-value]')) {
+      const on = config.options.some((o) => b.dataset.value === `${o.id} ${v.options[o.id]}`);
+      b.className = on ? 'on' : 'quiet';
+      b.setAttribute('aria-checked', String(on));
+    }
+  }
+  // Somebody else may have changed something a moment ago.
+  const start = () =>
+    void attempt(async () => {
+      if (!view) return;
+      const r = await client.act(START_ACTION, { phase: view.phase, options: view.options });
+      // Two people tapped it, and both got what they wanted.
+      return r.error === 'already started' ? undefined : r;
+    });
+
   // The lobby is rebuilt only when it changes kind, or typing a name would be
   // interrupted by somebody else joining.
   let lobbyKind = '';
@@ -449,18 +489,25 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     result.hidden = true;
 
     if (v.phase === 'waiting') {
+      const full = present >= config.maxSeats;
       const status =
         present < config.minSeats
           ? `Waiting for ${config.minSeats - present} more player${config.minSeats - present === 1 ? '' : 's'}`
           : `${present} of up to ${config.maxSeats} players are here`;
       if (isTable) {
-        setLobby('table', () => el('div', { class: 'lobby' }, el('h1', {}, 'Scan to play'), invite(), el('p', { class: 'status muted' })));
+        setLobby('table', () => el('div', { class: 'lobby' }, el('h1', {}), invite(), el('p', { class: 'status muted' }), el('div', { class: 'options' })));
+        (stage.querySelector('h1') as HTMLElement).textContent = full ? 'Everybody is here' : 'Scan to play';
+        (stage.querySelector('.invite') as HTMLElement).hidden = full;
       } else if (v.seat === null) {
         setLobby('join', () => {
           const form = joinForm('Join');
-          form.append(el('div', { class: 'claims' }));
+          form.append(el('p', { class: 'full muted' }, 'The table is full.'), el('div', { class: 'claims' }), el('button', { type: 'button', class: 'quiet afresh', onclick: clearTable }, 'Start afresh'));
           return form;
         });
+        // Hidden, for a name that is half typed.
+        for (const e of stage.querySelectorAll<HTMLElement>('.join > input, .join > button:not(.afresh)')) e.hidden = full;
+        (stage.querySelector('.full') as HTMLElement).hidden = !full;
+        (stage.querySelector('.afresh') as HTMLElement).hidden = !full || !deserted(v);
         stage.querySelector('.claims')?.replaceChildren(...claimButtons(v).map((b) => (b.setAttribute('type', 'button'), b)));
       }
       else {
@@ -470,14 +517,19 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
             { class: 'lobby' },
             el('h1', {}, 'You are in'),
             el('p', { class: 'status muted' }),
+            el('div', { class: 'options' }),
+            el('button', { class: 'start', onclick: start }),
             invite(),
-            el('button', { class: 'start', onclick: () => void act(START_ACTION) }),
           ),
         );
-        const start = stage.querySelector('.start') as HTMLButtonElement;
-        start.hidden = present < config.minSeats || config.minSeats === config.maxSeats;
-        start.textContent = `Start with ${present} players`;
+        const go = stage.querySelector('.start') as HTMLButtonElement;
+        go.hidden = present < config.minSeats;
+        // The code to join is on the big screen already.
+        (stage.querySelector('.invite') as HTMLElement).hidden = v.tableScreens > 0 || full;
+        go.textContent = `Start with ${present} players`;
       }
+      const options = stage.querySelector('.options');
+      if (options) showOptions(options, v);
       const p = stage.querySelector('.status');
       if (p) p.textContent = status;
       return;
@@ -517,7 +569,10 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     if (!isTable) {
       if (v.seat !== null) {
         const enough = present >= config.minSeats;
-        result.append(el('button', { onclick: () => void act(START_ACTION), disabled: !enough }, enough ? 'Play again' : 'Waiting for players'));
+        result.append(
+          el('button', { onclick: start, disabled: !enough }, enough ? 'Play again' : 'Waiting for players'),
+          el('button', { class: 'quiet', onclick: () => void act(LOBBY_ACTION) }, 'Back to the lobby'),
+        );
       } else if (present < config.maxSeats) result.append(el('button', { onclick: () => takeOver() }, 'Join the next game'), ...claimButtons(v));
       else if (deserted(v)) {
         offerClear();
