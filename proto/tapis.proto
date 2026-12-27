@@ -91,6 +91,7 @@ message JoinReply {
 message WatchRequest {
   string table_id = 1;
   string seat_token = 2;   // empty = spectator
+  bool table_screen = 3;   // this is the big screen that everybody at the table sees
 }
 
 // A JSON Patch (RFC 6902) operation. value_json is JSON text, empty for
@@ -153,6 +154,7 @@ message Update {
   optional int32 seat = 11;            // the watcher's own seat, absent for spectators
   int64 now_unix_ms = 12;              // host clock when sent; deadlines are on this clock
   optional int32 claim = 13;           // the seat this watcher has asked for, until it is answered
+  int32 table_screens = 14;            // how many screens everybody can see are connected
 }
 
 message ActRequest {

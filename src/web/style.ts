@@ -70,8 +70,24 @@ dialog::backdrop { background: #000a; }
 dialog .menu { display: grid; gap: 12px; }
 .help { display: grid; gap: 10px; } .help ul, .help ol { margin: 0; padding-left: 1.2em; }
 
-.screen-table { font-size: 20px; }
-.screen-table .seat { font-size: 1.15rem; padding: 6px 16px; }
+/* People stand around the big screen, so everything on it grows with it: a rem
+   is 22px on 1920 by 1080. Nobody means to zoom it, with that many hands on it. */
+.on-table { font-size: clamp(15px, min(1.15vw, 2.05vh), 72px); touch-action: pan-x pan-y; }
+.screen-table { font-size: 1.1rem; touch-action: pan-x pan-y; }
+.screen-table button, .screen-table .button { border-radius: .7em; padding: .6em 1.1em; min-height: 2.6em; }
+.screen-table .bar { padding: .5rem .8rem; } .screen-table .seats { padding: 0 .8rem .5rem; }
+.screen-table .seat { font-size: 1.15rem; padding: .3rem .9rem; }
+.screen-table .result { padding: .8rem; } .screen-table .result strong { font-size: 1.5rem; }
+.screen-table .lobby { max-width: 90vw; } .screen-table .lobby h1 { font-size: 2.2rem; } .screen-table .invite .url { font-size: 1.6rem; }
+.screen-table .invite img { width: min(48vh, 70vw); }
+.screen-table .menu .invite img { width: min(36vh, 60vw); }
+.screen-table dialog { width: min(26rem, calc(100vw - 32px)); } .screen-table .door { width: min(26rem, calc(100vw - 24px)); }
+/* A game that draws its own players gets the height of the bar as well. */
+.screen-table .own-seats { position: relative; } .screen-table .own-seats > .bar { position: absolute; right: 0; top: 0; z-index: 6; } .screen-table .own-seats .bar .title { display: none; }
+@media (orientation: portrait) {
+  .screen-player .own-seats { position: relative; } .screen-player .own-seats > .bar { position: absolute; right: env(safe-area-inset-right); top: env(safe-area-inset-top); z-index: 6; padding: 4px 10px; }
+  .screen-player .own-seats .bar .title { display: none; }
+}
 /* A phone on its side: height is scarce, so names and buttons go beside the
    game. A game that draws its own players gets the whole screen. */
 @media (max-height: 500px) and (orientation: landscape) {

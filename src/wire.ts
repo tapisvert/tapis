@@ -59,6 +59,7 @@ export function updateToWire(u: Update): object {
     ...(u.seat === null ? {} : { seat: u.seat }),
     ...(u.claim === null ? {} : { claim: u.claim }),
     now_unix_ms: u.now,
+    table_screens: u.tableScreens,
   };
 }
 
@@ -77,6 +78,7 @@ export interface WireUpdate {
   claim?: number | null;
   _seat?: string; // proto-loader's presence marker for the optional field
   now_unix_ms: number;
+  table_screens?: number;
 }
 
 export function updateFromWire(w: WireUpdate): Update {
@@ -94,5 +96,6 @@ export function updateFromWire(w: WireUpdate): Update {
     seat: w.seat ?? null,
     claim: w.claim ?? null,
     now: w.now_unix_ms,
+    tableScreens: w.table_screens ?? 0,
   };
 }

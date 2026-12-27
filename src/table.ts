@@ -32,6 +32,7 @@ export interface Update {
   deadlines: { id: string; at: number }[];
   outcome: Outcome | null;
   seats: SeatInfo[];
+  tableScreens: number;
 }
 
 export interface Clock {
@@ -85,6 +86,7 @@ interface Claim {
 }
 
 interface Watcher {
+  tableScreen: boolean;
   seat: Seat | null;
   claim: Claim | null;
   send: (u: Update) => void;
@@ -488,7 +490,8 @@ export class Table<S = Json> {
     if (!r.accepted) console.error(`${this.game.id}: deadline ${id} was refused: ${r.error}`);
   }
 
-  watch(token: string, send: (u: Update) => void): () => void {
+  // `tableScreen` is the watcher's own word for it, and gives it no rights.
+  watch(token: string, send: (u: Update) => void, tableScreen = false): () => void {
     let seat: Seat | null = null;
     let claim: Claim | null = null;
     if (token) {
@@ -503,7 +506,7 @@ export class Table<S = Json> {
         seat.open = false;
       }
     }
-    const w: Watcher = { seat, claim, send, gameNumber: this.#gameNumber, commitments: new Set(), reveals: new Set() };
+    const w: Watcher = { tableScreen, seat, claim, send, gameNumber: this.#gameNumber, commitments: new Set(), reveals: new Set() };
     this.#watchers.add(w);
     this.#broadcast();
     return () => {
@@ -549,6 +552,7 @@ export class Table<S = Json> {
       deadlines: [],
       outcome: store?.outcome ?? null,
       seats: this.seats(),
+      tableScreens: [...this.#watchers].filter((x) => x.tableScreen).length,
     };
     if (!store) return u;
     const scene = (prev: Json | undefined, next: Json): [Scene | undefined, Json] => {

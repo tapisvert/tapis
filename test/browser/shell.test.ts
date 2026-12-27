@@ -324,3 +324,34 @@ test('a newcomer can clear a table whose players went home', async () => {
     await t.close();
   }
 });
+
+test('the big screen: players are told it is there, and fingers do not zoom it', async () => {
+  const t = await setup(2);
+  try {
+    const a = await t.phone();
+    const zoom = async (p: Page) => {
+      const cdp = await p.context().newCDPSession(p);
+      const fingers = (type: 'touchStart' | 'touchMove' | 'touchEnd', apart: number) =>
+        cdp.send('Input.dispatchTouchEvent', { type, touchPoints: apart ? [{ x: 180 - apart, y: 300, id: 1 }, { x: 180 + apart, y: 300, id: 2 }] : [] });
+      await fingers('touchStart', 30);
+      for (let k = 30; k < 150; k += 8) await fingers('touchMove', k);
+      await fingers('touchEnd', 0);
+      await p.waitForTimeout(200);
+      return p.evaluate(() => visualViewport?.scale ?? 0);
+    };
+    const big = await t.phone();
+    await big.goto(`http://127.0.0.1:${t.port}/t/guess/table`);
+    await big.waitForSelector('text=Scan to play');
+    assert.equal(await zoom(big), 1);
+    const other = await zoom(a);
+    assert.ok(other > 1.2, `the gesture works where it is allowed: ${other}`);
+    let screens = -1;
+    t.table.watch('', (u) => (screens = u.tableScreens));
+    assert.equal(screens, 1);
+    await big.context().close();
+    await a.waitForTimeout(300);
+    assert.equal(screens, 0);
+  } finally {
+    await t.close();
+  }
+});

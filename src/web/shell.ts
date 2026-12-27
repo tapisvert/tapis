@@ -15,7 +15,9 @@ export interface GameModule {
   // One line for the end of the game. Default: who won.
   result?(view: View): string;
   // The game shows the players itself, so the shell leaves out its row of names
-  // while one is running. The menu still lists them.
+  // while one is running. The menu still lists them. On a phone and
+  // on the big screen the bar goes too: the Menu button floats over the game's
+  // top right corner.
   drawsSeats?: boolean;
   // The rules in short, for the "How to play" entry of the menu.
   help?(): Node;
@@ -99,6 +101,7 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
   }
 
   if (game.style) document.head.append(el('style', {}, game.style));
+  document.documentElement.classList.add(`on-${config.screen}`);
   document.body.classList.add(`screen-${config.screen}`);
 
   const strip = el('div', { class: 'strip', role: 'status', hidden: true });
@@ -133,6 +136,7 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     tableId: config.tableId,
     token,
+    tableScreen: isTable,
     onView(v) {
       view = v;
       if (asking !== null && v.seat !== null) {

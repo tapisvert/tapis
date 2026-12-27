@@ -77,7 +77,7 @@ export class TableService {
   watch(req: Any, send: (update: Any) => void): () => void {
     const t = this.#table(req);
     try {
-      return t.watch(text(req.seat_token), (u) => send(updateToWire(u)));
+      return t.watch(text(req.seat_token), (u) => send(updateToWire(u)), req.table_screen === true);
     } catch (e) {
       throw asCallError(e);
     }

@@ -19,6 +19,7 @@ export interface WebClientOptions {
   url: string;             // ws://host:port/ws
   tableId: string;
   token?: string;
+  tableScreen?: boolean;   // see WatchRequest.table_screen
   onView(view: View): void;
   onLink?(state: LinkState): void;
   onToken?(token: string): void;
@@ -229,7 +230,7 @@ export class WebClient {
       if (this.#unsaved && view.seat !== null) this.#setToken(this.#token);
       this.#o.onView(view);
     };
-    ws.send(JSON.stringify({ id, watch: { table_id: this.#o.tableId, seat_token: this.#token } }));
+    ws.send(JSON.stringify({ id, watch: { table_id: this.#o.tableId, seat_token: this.#token, table_screen: !!this.#o.tableScreen } }));
   }
 
   #receive(f: Any): void {

@@ -131,7 +131,7 @@ test('the secret is committed at start, revealed at the end, and the game replay
 
 test('a forged reveal fails the client-side check', () => {
   const v = new ViewTracker();
-  const base = { version: 1, phase: 'playing' as const, deadlines: [], outcome: null, seats: [], gameNumber: 1, seat: null, claim: null, now: 0 };
+  const base = { version: 1, phase: 'playing' as const, deadlines: [], outcome: null, seats: [], gameNumber: 1, seat: null, claim: null, tableScreens: 0, now: 0 };
   v.apply({ ...base, commitments: [{ id: 's', hash: '00'.repeat(32) }], reveals: [] });
   assert.throws(() => v.apply({ ...base, commitments: [], reveals: [{ id: 's', salt: '00', value: 1 }] }), /does not match/);
 });
@@ -455,4 +455,14 @@ test('a saved table goes on after a restart: same seats, same secrets, same time
   assert.deepEqual(record?.events.map((e) => e.type), ['act', 'act', 'expire', 'act']);
   assert.deepEqual(replay(guess, record as never).game, again.store?.game);
   assert.throws(() => Table.restore({ ...guess, version: '2' }, JSON.parse(file)), /version 1, this is guess version 2/);
+});
+
+test('everybody is told whether a screen for all of them is there, and it has no rights', () => {
+  const { table, tokens } = seated(['Ann'], 2);
+  const seen: number[] = [];
+  table.watch(tokens[0], (u) => seen.push(u.tableScreens));
+  const leave = table.watch('', () => {}, true);
+  table.watch('', () => {});
+  leave();
+  assert.deepEqual(seen, [0, 1, 1, 0]);
 });

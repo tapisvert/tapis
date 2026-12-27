@@ -16,6 +16,7 @@ export interface View {
   seats: SeatInfo[];
   deadlines: { id: string; at: number }[];
   outcome: Outcome | null;
+  tableScreens: number; // connected screens that everybody at the table sees
   commitments: Map<string, string>;
   revealed: Map<string, Json>;
 }
@@ -36,6 +37,7 @@ export class ViewTracker {
     seats: [],
     deadlines: [],
     outcome: null,
+    tableScreens: 0,
     commitments: new Map(),
     revealed: new Map(),
   };
@@ -61,6 +63,7 @@ export class ViewTracker {
     v.seats = u.seats;
     v.deadlines = u.deadlines;
     v.outcome = u.outcome;
+    v.tableScreens = u.tableScreens;
     for (const c of u.commitments) {
       const known = v.commitments.get(c.id);
       if (known && known !== c.hash) throw new Error(`commitment ${c.id} changed`);
