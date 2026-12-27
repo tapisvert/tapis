@@ -50,6 +50,7 @@ h1 { font-size: 1.5rem; } h2 { font-size: 1.2rem; }
 .stage > .game { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
 
 .stage { overflow: auto; }
+.loading { margin: auto; padding: 20px; text-align: center; font-size: 1.2rem; }
 .lobby { margin: auto; width: 100%; max-width: 420px; padding: 20px; display: grid; gap: 14px; text-align: center; }
 .lobby .muted { color: var(--chalk-dim); }
 .invite { display: grid; gap: 10px; justify-items: center; }

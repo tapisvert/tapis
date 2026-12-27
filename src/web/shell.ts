@@ -113,6 +113,11 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
   const stage = el('main', { class: 'stage' });
   const result = el('div', { class: 'result', role: 'status', hidden: true });
   const door = el('div', { class: 'door', role: 'alert', hidden: true });
+  try {
+    sessionStorage.removeItem('tapis.again'); // see the page in gateway.ts
+  } catch {
+    // Storage can be blocked.
+  }
   app.replaceChildren(strip, bar, seats, stage, result, door);
 
   let view: View | null = null;

@@ -378,3 +378,23 @@ test('the screen stays on: a silent video covers the page and plays, also after 
     await t.close();
   }
 });
+
+test('a module that does not arrive: the page says so and loads again until it does', async () => {
+  const t = await setup(2);
+  try {
+    const page = await (await browser.newContext(PHONE)).newPage();
+    // The wifi is still settling: two loads lose one module each, and once the
+    // host does not answer at all.
+    let lost = 0;
+    let down = 0;
+    await page.route('**/engine/web/dom.ts', (r) => (lost++ < 2 ? r.abort('internetdisconnected') : r.continue()));
+    await page.route('**/t/guess/', (r) => (r.request().resourceType() === 'fetch' && down++ === 0 ? r.abort('internetdisconnected') : r.continue()));
+    await page.goto(`http://127.0.0.1:${t.port}/`);
+    await page.waitForSelector('text=/did not load completely/');
+    await page.waitForSelector('.join', { timeout: 15_000 });
+    assert.ok(lost === 3 && down >= 2, `${lost} ${down}`);
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+  } finally {
+    await t.close();
+  }
+});

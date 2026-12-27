@@ -326,7 +326,8 @@ export class Gateway {
         `<script type="importmap">${scriptJson({ imports })}</script>
 <body><div id="app"></div>
 <noscript>This page needs JavaScript.</noscript>
-<script type="module">
+<script>${RETRY}</script>
+<script type="module" onerror="again()">
 import { startShell } from '@tapisvert/tapis';
 import * as game from ${scriptJson(mod)};
 startShell(document.getElementById('app'), game, ${scriptJson(config)});
@@ -335,6 +336,30 @@ startShell(document.getElementById('app'), game, ${scriptJson(config)});
     );
   }
 }
+
+// Runs before the modules and without them. When one does not arrive, because a
+// phone opened the page while its wifi was still settling, none of them runs and
+// the page would stay empty for good. A reload that fails would end on the
+// browser's own error page, so it waits until the host answers.
+const RETRY = `
+function tell(text) {
+  const p = document.createElement('p');
+  p.className = 'loading';
+  p.textContent = text;
+  document.getElementById('app').replaceChildren(p);
+}
+function again() {
+  tell('The table did not load completely. Trying again...');
+  let n = 2;
+  try {
+    n = Number(sessionStorage.getItem('tapis.again'));
+    sessionStorage.setItem('tapis.again', n + 1);
+  } catch {}
+  const go = () => fetch(location.href, { cache: 'no-store' }).then((r) => { if (!r.ok) throw r; location.reload(); }).catch(() => setTimeout(go, 2000));
+  setTimeout(go, Math.min(1000 * 2 ** n, 15000));
+}
+setTimeout(() => document.querySelector('#app *') || tell('Still loading...'), 4000);
+`;
 
 function sameHost(origin: string, host: string | undefined): boolean {
   try {
