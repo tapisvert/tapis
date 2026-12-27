@@ -2,6 +2,7 @@ import { ADMIT_ACTION, CLEAR_ACTION, LEAVE_ACTION, OPEN_ACTION, START_ACTION } f
 import type { Json } from '../json.ts';
 import type { SeatInfo } from '../table.ts';
 import type { View } from '../view.ts';
+import { Awake } from './awake.ts';
 import { type LinkState, WebClient } from './client.ts';
 import { el } from './dom.ts';
 
@@ -132,6 +133,7 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     toastTimer = setTimeout(() => toast?.remove(), 3500);
   };
 
+  const awake = new Awake();
   const client = new WebClient({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     tableId: config.tableId,
@@ -139,6 +141,7 @@ export function startShell(app: HTMLElement, game: GameModule, config: Config): 
     tableScreen: isTable,
     onView(v) {
       view = v;
+      awake.stir();
       if (asking !== null && v.seat !== null) {
         say(`Welcome back, ${seatName(v, v.seat)}.`);
         asking = null;

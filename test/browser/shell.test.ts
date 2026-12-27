@@ -355,3 +355,26 @@ test('the big screen: players are told it is there, and fingers do not zoom it',
     await t.close();
   }
 });
+
+test('the screen stays on: a silent video covers the page and plays, also after the page was hidden', async () => {
+  const t = await setup(2);
+  try {
+    const page = await (await browser.newContext(PHONE)).newPage();
+    // Plain http on a LAN has no wake lock, localhost has.
+    await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'wakeLock', { get: () => undefined }));
+    await page.goto(`http://127.0.0.1:${t.port}/`);
+    const film = page.locator('video.awake');
+    await film.waitFor({ state: 'attached' });
+    const playing = () => page.waitForFunction(() => {
+      const v = document.querySelector('video');
+      return v && !v.paused && v.currentTime > 0;
+    });
+    await playing();
+    assert.deepEqual(await film.boundingBox(), { x: 0, y: 0, ...PHONE.viewport });
+    await film.evaluate((v: HTMLVideoElement) => v.pause());
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await playing();
+  } finally {
+    await t.close();
+  }
+});

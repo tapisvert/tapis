@@ -63,6 +63,7 @@ h1 { font-size: 1.5rem; } h2 { font-size: 1.2rem; }
 .door { position: fixed; z-index: 15; left: 50%; top: calc(60px + env(safe-area-inset-top)); transform: translateX(-50%); width: min(420px, calc(100vw - 24px)); }
 .door > div { display: grid; gap: 10px; background: var(--felt); border: 2px solid var(--gold); border-radius: 14px; padding: 12px 14px; box-shadow: 0 6px 24px #0008; }
 .door .row { display: flex; gap: 8px; } .door button { flex: 1; min-height: 44px; }
+.awake { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .01; z-index: -1; pointer-events: none; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 20;
   background: var(--card); color: var(--ink); padding: 12px 18px; border-radius: 12px; box-shadow: 0 6px 24px #0008; max-width: calc(100vw - 32px); }
 dialog { border: 0; border-radius: 18px; background: var(--felt); color: var(--chalk); width: min(420px, calc(100vw - 32px)); padding: 20px; max-height: calc(100dvh - 24px); overflow: auto; }

@@ -214,7 +214,8 @@ middle that everybody sees.
 
 A LAN page is plain http, which costs some browser features: no
 `crypto.subtle` (the engine carries its own SHA-256 to check reveals), no wake
-lock and no service worker. The host answers only to addresses and local
+lock (a faint video over the whole page keeps the screen on instead, see
+`src/web/awake.ts`) and no service worker. The host answers only to addresses and local
 names, so a web page elsewhere cannot point its own domain at it and pass for
 the same origin. A phone whose screen locks loses its socket
 without a close event on either side. The host therefore pings every five
