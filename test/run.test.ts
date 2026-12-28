@@ -52,8 +52,11 @@ test('a host that is killed goes on with the game, its settings and the players 
     // A move right before an ordinary stop is not lost, and a broken option of
     // a new start does not get in the way of the game going on.
     assert.equal((await c.act('say', 5)).accepted, true);
+    // Windows has no ordinary stop to send, so the host gets the time to save there.
+    if (process.platform === 'win32') await new Promise((r) => setTimeout(r, 600));
     two.p.kill('SIGTERM');
-    assert.equal(await two.exit, 0);
+    const code = await two.exit;
+    if (process.platform !== 'win32') assert.equal(code, 0);
     c.close();
     const file = JSON.parse(readFileSync(join(home, 'high-0.json'), 'utf8'));
     assert.deepEqual(file.table.store.game.said, [3, 5]);
