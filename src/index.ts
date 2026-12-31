@@ -2,6 +2,7 @@ export { ADMIT_ACTION, CLEAR_ACTION, CLEAR_AFTER_MS, LEAVE_ACTION, LOBBY_ACTION,
 export { TapisClient } from './client.ts';
 export { commitmentHash, verifyReveal } from './commit.ts';
 export { applyPatch, diff, type PatchOp } from './diff.ts';
+export { advertise, discover, type FoundHost } from './discovery.ts';
 export * as flow from './flow.ts';
 export { type ActInput, type Context, type Game, GameError, type Option, type Outcome } from './game.ts';
 export { lanAddresses, type WebGame } from './gateway.ts';

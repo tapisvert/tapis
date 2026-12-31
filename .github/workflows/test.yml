@@ -19,6 +19,8 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci
       - run: npm run check
+      # The network tests make namespaces, which Ubuntu refuses by default.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm test
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run test:browser

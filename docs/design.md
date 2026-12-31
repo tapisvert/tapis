@@ -160,14 +160,67 @@ repeated with the same `request_id` without taking a second seat.
                      browsers; TCP on a LAN today
 ```
 
-The engine stops at the host: give it an address and it serves. Everything
-below the host line is left out of this document, and discovery is an open
-question. papan never got past a typed URL: its proof of concept played a full
-game of tic-tac-toe across two laptops that way, and the SSDP and UPnP
-discovery it planned was never built. So a bare `host:port`, with a QR code of
-it on the global scene, is the floor tapis keeps; multicast discovery (mDNS or
-SSDP), lobbies, and getting game packages to a phone are new work with their
-own interface.
+The engine stops at the host: give it an address and it serves. papan never got
+past a typed URL: its proof of concept played a full game of tic-tac-toe across
+two laptops that way, and the SSDP and UPnP discovery it planned was never
+built. A bare `host:port`, with a QR code of it on the global scene, is still
+the floor tapis keeps, for browsers and for networks where discovery does not
+get through. Lobbies and getting game packages to a phone are new work with
+their own interface.
+
+## Discovery
+
+`advertise(host)` makes a listening host discoverable and `discover(ms)` returns
+the hosts found, each with an address, a gRPC port and its tables' ids and
+games ([`src/discovery.ts`](../src/discovery.ts)). A game calls `advertise()`
+on its host; a client picks the tables of its own game out of the answers.
+
+The mechanism is SSDP, through
+[node-ssdp](https://github.com/diversario/node-ssdp):
+
+- The asker searches (`M-SEARCH` to `239.255.255.250:1900`) on every interface
+  for the service type `urn:tapisvert:service:table:1`, with TTL 1, and repeats
+  the search every half second until the time is up, because wifi loses
+  multicast.
+- Each host answers the asker alone. `LOCATION` is `tapis://address:port/`, the
+  address being the host's on the network it shares with the asker, and
+  `X-TAPIS-TABLES` is the list of tables, as URL-encoded JSON.
+- The asker lists each `USN`, one per host, once.
+- A `TAPIS_DISCOVERY_CHANNEL` is part of the service type:
+  `urn:tapisvert:service:table-20001:1`.
+- A host also announces itself every ten seconds and says goodbye when it
+  stops, as SSDP does. `discover()` does not rely on either: only an answer to
+  its search counts, so a host that was killed is not found.
+- node-ssdp reads the addresses when it starts, so `advertise()` restarts it
+  when they change.
+
+This is SSDP and not the rest of UPnP: there is no description document to
+fetch, and what a client needs is in the answer.
+
+Why node-ssdp: it is plain JavaScript with one small dependency, and it takes
+care of the sockets on several interfaces.
+
+- **A format of our own** over multicast can include loopback, which node-ssdp
+  leaves out. It is about as long, but the sockets and group memberships are
+  then ours to maintain.
+- **mDNS / DNS-SD** is what other software browses most. It needs a responder:
+  either a native one (Avahi, Bonjour, Android's NSD), which plain Node cannot
+  call without a native module, or a JavaScript one speaking DNS on port 5353
+  beside the system's. Worth revisiting if such software has to find hosts.
+
+Limits:
+
+- Loopback is left out. A host that listens on 127.0.0.1 only is not
+  discoverable, even on its own machine, and a machine without a network finds
+  nothing. Both are acceptable given the intended use of tapis.
+- It stays on one network segment. Guest wifis and access points that isolate
+  clients, and most VPNs, do not carry it; `host:port` does.
+- A firewall on the host has to let UDP 1900 in as well as the gRPC port.
+- Android drops incoming multicast unless an app holds a `MulticastLock`. Node
+  running there can ask, and is found only if the app around it holds one.
+- Answers are not authenticated. Anybody on the network can claim to be a
+  table.
+- A browser page cannot do any of this, so phones keep the QR code.
 
 ## Devices and clients
 
@@ -250,9 +303,7 @@ it.
 
 ## Out of scope
 
-The lobby, discovery and transport layer gets its own design. Its first piece
-is LAN discovery: a host advertising its `tapis.v1.Table` endpoint and a client
-finding it, with the engine and connect4 as the test bed.
+The lobby and transport layer gets its own design.
 
 ## Ladder
 

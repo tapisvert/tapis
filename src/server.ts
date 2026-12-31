@@ -1,3 +1,5 @@
+import { lookup } from 'node:dns/promises';
+import { isIPv6 } from 'node:net';
 import * as grpc from '@grpc/grpc-js';
 import { Gateway, type WebGame } from './gateway.ts';
 import { loadTapis } from './proto.ts';
@@ -11,12 +13,20 @@ function grpcError(e: unknown): { code: grpc.status; details: string } {
   return { code: grpc.status.INTERNAL, details: 'internal error' };
 }
 
+async function ipv4(name: string | undefined): Promise<string[]> {
+  if (name === '::') return ['0.0.0.0'];
+  if (!name || isIPv6(name)) return [];
+  const found = await lookup(name, { family: 4, all: true }).catch(() => []);
+  return found.map((a) => a.address);
+}
+
 // A host: a set of tables served over gRPC, and to browsers over HTTP and a
 // websocket. Lobby and discovery sit above this; the host only needs
 // addresses to listen on.
 export class Host {
   readonly server = new grpc.Server();
   readonly service = new TableService();
+  readonly listening: { address: string; port: number }[] = [];
   #gateway: Gateway | null = null;
   #web = new Map<string, WebGame>();
 
@@ -62,13 +72,16 @@ export class Host {
   }
 
   // Resolves to the bound port (useful with port 0).
-  listen(address: string): Promise<number> {
-    return new Promise((resolve, reject) => {
+  async listen(address: string): Promise<number> {
+    const port = await new Promise<number>((resolve, reject) => {
       this.server.bindAsync(address, grpc.ServerCredentials.createInsecure(), (err, port) => {
         if (err) reject(err);
         else resolve(port);
       });
     });
+    const [, v6, name = v6] = /^(?:\[(.*)\]|([^:]+)):\d+$/.exec(address) ?? [];
+    for (const a of await ipv4(name)) this.listening.push({ address: a, port });
+    return port;
   }
 
   // Serves the browser client and its websocket. Resolves to the bound port.
@@ -79,6 +92,7 @@ export class Host {
   }
 
   async close(): Promise<void> {
+    this.listening.length = 0;
     for (const t of this.service.tables.values()) t.close();
     await this.#gateway?.close();
     await new Promise<void>((resolve) => this.server.tryShutdown(() => resolve()));
